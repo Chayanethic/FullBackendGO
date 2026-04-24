@@ -54,11 +54,18 @@ func GetInventorySummary(c *gin.Context) {
 		Where("\"hotelId\" = ? AND \"createdAt\" >= ?", hotelId, firstOfMonth).
 		Select("COALESCE(SUM(\"costLost\"), 0)").Scan(&monthlyLoss)
 
-	// 🚨 FIX: Re-added Total Valuation calculation for the Usage Page!
+	// 🚨 FIX: SMART VALUATION CALCULATOR
+	// Checks LastUnitPrice first. If 0 (old items), falls back to the StockLog receipts.
 	var totalValuation float64
-	config.DB.Model(&models.InventoryItem{}).
-		Where("\"hotelId\" = ?", hotelId).
-		Select("COALESCE(SUM(\"currentStock\" * \"lastUnitPrice\"), 0)").Scan(&totalValuation)
+	config.DB.Raw(`
+		SELECT COALESCE(SUM("InventoryItem"."currentStock" * CASE 
+				WHEN "InventoryItem"."lastUnitPrice" > 0 THEN "InventoryItem"."lastUnitPrice"
+				ELSE COALESCE((SELECT "unitPrice" FROM "StockLog" WHERE "inventoryItemId" = "InventoryItem".id ORDER BY "createdAt" DESC LIMIT 1), 0)
+			END
+		), 0)
+		FROM "InventoryItem"
+		WHERE "hotelId" = ?
+	`, hotelId).Scan(&totalValuation)
 
 	var lowStockCount int64
 	config.DB.Model(&models.InventoryItem{}).Where("\"hotelId\" = ? AND \"currentStock\" <= \"lowStockAlert\"", hotelId).Count(&lowStockCount)
@@ -74,7 +81,7 @@ func GetInventorySummary(c *gin.Context) {
 		"todaysSpend":    todayCost,
 		"monthlySpend":   monthlySpend,
 		"monthlyLoss":    monthlyLoss,
-		"totalValuation": totalValuation, // Sent to frontend!
+		"totalValuation": totalValuation,
 		"lowStockCount":  lowStockCount,
 		"categories":     categories,
 		"currentMonth":   now.Format("January 2006"),
