@@ -3,49 +3,269 @@ package controllers
 import (
 	"delivery-backend/config"
 	"delivery-backend/models"
+	"strconv"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
-	"gorm.io/gorm"
 )
 
-// GET: Fetch Inventory & Today's Spend
-func GetInventory(c *gin.Context) {
+func generateInventoryID() string {
+	id := strings.ReplaceAll(uuid.New().String(), "-", "")
+	return "inv" + id[:22]
+}
+func generateLogID() string {
+	id := strings.ReplaceAll(uuid.New().String(), "-", "")
+	return "log" + id[:22]
+}
+
+var migrateOnce sync.Once
+
+func ensureMigrated() {
+	migrateOnce.Do(func() {
+		config.DB.AutoMigrate(&models.InventoryItem{}, &models.StockLog{}, &models.WastageLog{}, &models.UsageLog{})
+	})
+}
+
+func GetInventorySummary(c *gin.Context) {
+	ensureMigrated()
 	hotelId := c.Query("hotelId")
-	if hotelId == "" {
-		c.JSON(400, gin.H{"error": "Missing hotelId"})
+
+	today := time.Now().Truncate(24 * time.Hour)
+	var todayCost float64
+	config.DB.Table("\"StockLog\"").
+		Joins("JOIN \"InventoryItem\" on \"InventoryItem\".id = \"StockLog\".\"inventoryItemId\"").
+		Where("\"InventoryItem\".\"hotelId\" = ? AND \"StockLog\".\"createdAt\" >= ?", hotelId, today).
+		Select("COALESCE(SUM(\"StockLog\".\"totalCost\"), 0)").Scan(&todayCost)
+
+	now := time.Now()
+	firstOfMonth := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, now.Location())
+
+	var monthlySpend float64
+	config.DB.Table("\"StockLog\"").
+		Joins("JOIN \"InventoryItem\" on \"InventoryItem\".id = \"StockLog\".\"inventoryItemId\"").
+		Where("\"InventoryItem\".\"hotelId\" = ? AND \"StockLog\".\"createdAt\" >= ?", hotelId, firstOfMonth).
+		Select("COALESCE(SUM(\"StockLog\".\"totalCost\"), 0)").Scan(&monthlySpend)
+
+	var monthlyLoss float64
+	config.DB.Table("\"WastageLog\"").
+		Where("\"hotelId\" = ? AND \"createdAt\" >= ?", hotelId, firstOfMonth).
+		Select("COALESCE(SUM(\"costLost\"), 0)").Scan(&monthlyLoss)
+
+	// 🚨 FIX: Re-added Total Valuation calculation for the Usage Page!
+	var totalValuation float64
+	config.DB.Model(&models.InventoryItem{}).
+		Where("\"hotelId\" = ?", hotelId).
+		Select("COALESCE(SUM(\"currentStock\" * \"lastUnitPrice\"), 0)").Scan(&totalValuation)
+
+	var lowStockCount int64
+	config.DB.Model(&models.InventoryItem{}).Where("\"hotelId\" = ? AND \"currentStock\" <= \"lowStockAlert\"", hotelId).Count(&lowStockCount)
+
+	type CategoryCount struct {
+		Category string `json:"category"`
+		Count    int    `json:"count"`
+	}
+	var categories []CategoryCount
+	config.DB.Model(&models.InventoryItem{}).Select("category, count(id) as count").Where("\"hotelId\" = ?", hotelId).Group("category").Scan(&categories)
+
+	c.JSON(200, gin.H{
+		"todaysSpend":    todayCost,
+		"monthlySpend":   monthlySpend,
+		"monthlyLoss":    monthlyLoss,
+		"totalValuation": totalValuation, // Sent to frontend!
+		"lowStockCount":  lowStockCount,
+		"categories":     categories,
+		"currentMonth":   now.Format("January 2006"),
+	})
+}
+
+func GetInventoryItems(c *gin.Context) {
+	hotelId := c.Query("hotelId")
+	category := c.Query("category")
+	search := c.Query("search")
+	pageStr := c.Query("page")
+
+	page := 1
+	limit := 24
+	if p, err := strconv.Atoi(pageStr); err == nil && p > 0 {
+		page = p
+	}
+	offset := (page - 1) * limit
+
+	query := config.DB.Where("\"hotelId\" = ?", hotelId)
+
+	if search != "" {
+		query = query.Where("name ILIKE ? OR category ILIKE ?", "%"+search+"%", "%"+search+"%")
+	} else if category == "LOW_STOCK" {
+		query = query.Where("\"currentStock\" <= \"lowStockAlert\"")
+	} else if category != "" && category != "ALL" {
+		query = query.Where("category = ?", category)
+	}
+
+	var total int64
+	query.Model(&models.InventoryItem{}).Count(&total)
+
+	var items []models.InventoryItem
+	if err := query.Order("name asc").Offset(offset).Limit(limit).Find(&items).Error; err != nil {
+		c.JSON(500, gin.H{"error": "Failed to fetch items"})
 		return
 	}
 
-	// 1. Fetch items (🚨 FIX: Strict column name for hotelId and createdAt)
-	var items []models.InventoryItem
-	config.DB.Preload("Logs", func(db *gorm.DB) *gorm.DB {
-		return db.Order("\"createdAt\" desc").Limit(1)
-	}).Where("\"hotelId\" = ?", hotelId).Order("name asc").Find(&items)
-
-	// 2. Calculate Today's Spend (🚨 HYPER-OPTIMIZED: Native Postgres SUM)
-	today := time.Now().Truncate(24 * time.Hour)
-	var todaysSpend float64 = 0
-
-	config.DB.Table("ProcurementLog").
-		Where("\"hotelId\" = ? AND \"createdAt\" >= ?", hotelId, today).
-		Select("COALESCE(SUM(\"totalCost\"), 0)").
-		Scan(&todaysSpend)
-
-	c.JSON(200, gin.H{"items": items, "todaysSpend": todaysSpend})
+	hasMore := int64(offset+limit) < total
+	c.JSON(200, gin.H{"items": items, "hasMore": hasMore, "total": total})
 }
 
-// POST: Add new stock (Transaction)
-func AddStock(c *gin.Context) {
+func ReceiveInvoice(c *gin.Context) {
+	ensureMigrated()
 	var body struct {
-		HotelID   string  `json:"hotelId"`
-		Name      string  `json:"name"`
-		Category  string  `json:"category"`
-		Unit      string  `json:"unit"`
-		Quantity  float64 `json:"quantity"`
-		TotalCost float64 `json:"totalCost"`
-		Supplier  string  `json:"supplier"`
+		HotelID  string `json:"hotelId"`
+		Supplier string `json:"supplier"`
+		Items    []struct {
+			Name          string  `json:"name"`
+			Category      string  `json:"category"`
+			Unit          string  `json:"unit"`
+			QuantityAdded float64 `json:"quantityAdded"`
+			TotalCost     float64 `json:"totalCost"`
+			UnitPrice     float64 `json:"unitPrice"`
+			LowStockAlert float64 `json:"lowStockAlert"`
+		} `json:"items"`
+	}
+	c.BindJSON(&body)
+
+	tx := config.DB.Begin()
+	var totalInvoiceCost float64 = 0
+
+	for _, reqItem := range body.Items {
+		var item models.InventoryItem
+		err := tx.Where("\"hotelId\" = ? AND name = ?", body.HotelID, reqItem.Name).First(&item).Error
+
+		if err != nil {
+			item = models.InventoryItem{
+				ID:            generateInventoryID(),
+				Name:          reqItem.Name,
+				Category:      reqItem.Category,
+				Unit:          reqItem.Unit,
+				CurrentStock:  reqItem.QuantityAdded,
+				LowStockAlert: reqItem.LowStockAlert,
+				LastUnitPrice: reqItem.UnitPrice,
+				HotelID:       body.HotelID,
+			}
+			tx.Create(&item)
+		} else {
+			item.CurrentStock += reqItem.QuantityAdded
+			item.LastUnitPrice = reqItem.UnitPrice
+			tx.Save(&item)
+		}
+
+		log := models.StockLog{
+			ID:              generateLogID(),
+			InventoryItemID: item.ID,
+			QuantityAdded:   reqItem.QuantityAdded,
+			UnitPrice:       reqItem.UnitPrice,
+			TotalCost:       reqItem.TotalCost,
+			Supplier:        body.Supplier,
+			CreatedAt:       time.Now(),
+		}
+		tx.Create(&log)
+		totalInvoiceCost += reqItem.TotalCost
+	}
+
+	tx.Commit()
+	c.JSON(200, gin.H{"success": true, "totalCost": totalInvoiceCost})
+}
+
+func EditInventoryItem(c *gin.Context) {
+	var body struct {
+		ID            string  `json:"id"`
+		Name          string  `json:"name"`
+		Category      string  `json:"category"`
+		Unit          string  `json:"unit"`
+		LowStockAlert float64 `json:"lowStockAlert"`
+	}
+	c.BindJSON(&body)
+	config.DB.Model(&models.InventoryItem{}).Where("id = ?", body.ID).Updates(map[string]interface{}{
+		"name":          body.Name,
+		"category":      body.Category,
+		"unit":          body.Unit,
+		"lowStockAlert": body.LowStockAlert,
+	})
+	c.JSON(200, gin.H{"success": true})
+}
+
+func DeleteInventoryItem(c *gin.Context) {
+	id := c.Query("id")
+	config.DB.Where("\"inventoryItemId\" = ?", id).Delete(&models.StockLog{})
+	config.DB.Where("id = ?", id).Delete(&models.InventoryItem{})
+	c.JSON(200, gin.H{"success": true})
+}
+
+func ReportWastage(c *gin.Context) {
+	var body struct {
+		InventoryItemID string  `json:"inventoryItemId"`
+		Quantity        float64 `json:"quantity"`
+		Reason          string  `json:"reason"`
+		HotelID         string  `json:"hotelId"`
+	}
+	if err := c.BindJSON(&body); err != nil {
+		c.JSON(400, gin.H{"error": "Invalid Data"})
+		return
+	}
+
+	var item models.InventoryItem
+	if err := config.DB.Where("id = ?", body.InventoryItemID).First(&item).Error; err != nil {
+		c.JSON(404, gin.H{"error": "Item not found"})
+		return
+	}
+
+	costLost := body.Quantity * item.LastUnitPrice
+	item.CurrentStock -= body.Quantity
+	if item.CurrentStock < 0 {
+		item.CurrentStock = 0
+	}
+
+	tx := config.DB.Begin()
+	tx.Save(&item)
+
+	wastage := models.WastageLog{
+		ID:              generateLogID(),
+		InventoryItemID: item.ID,
+		ItemName:        item.Name,
+		Quantity:        body.Quantity,
+		CostLost:        costLost,
+		Reason:          body.Reason,
+		HotelID:         body.HotelID,
+		CreatedAt:       time.Now(),
+	}
+	tx.Create(&wastage)
+	tx.Commit()
+
+	c.JSON(200, gin.H{"success": true, "newStock": item.CurrentStock, "costLost": costLost})
+}
+
+func GetWastageLogs(c *gin.Context) {
+	hotelId := c.Query("hotelId")
+	var logs []models.WastageLog
+	config.DB.Where("\"hotelId\" = ?", hotelId).Order("\"createdAt\" desc").Find(&logs)
+	c.JSON(200, logs)
+}
+
+func CleanWastageRoom(c *gin.Context) {
+	hotelId := c.Query("hotelId")
+	config.DB.Where("\"hotelId\" = ?", hotelId).Delete(&models.WastageLog{})
+	c.JSON(200, gin.H{"success": true})
+}
+
+// 🚨 UPDATED DAILY USAGE (WITH STRICT VALIDATION)
+func RecordBulkUsage(c *gin.Context) {
+	ensureMigrated()
+	var body struct {
+		HotelID string `json:"hotelId"`
+		Usages  []struct {
+			ID           string  `json:"id"`
+			QuantityUsed float64 `json:"quantityUsed"`
+		} `json:"usages"`
 	}
 
 	if err := c.BindJSON(&body); err != nil {
@@ -53,82 +273,40 @@ func AddStock(c *gin.Context) {
 		return
 	}
 
-	unitPrice := body.TotalCost / body.Quantity
+	tx := config.DB.Begin()
 
-	err := config.DB.Transaction(func(tx *gorm.DB) error {
+	for _, usage := range body.Usages {
+		if usage.QuantityUsed <= 0 {
+			continue
+		}
+
 		var item models.InventoryItem
+		if err := tx.Where("id = ? AND \"hotelId\" = ?", usage.ID, body.HotelID).First(&item).Error; err == nil {
 
-		// 🚨 FIX: Strict camelCase "hotelId"
-		err := tx.Where("\"hotelId\" = ? AND name = ?", body.HotelID, body.Name).First(&item).Error
-		if err == gorm.ErrRecordNotFound {
-			item = models.InventoryItem{
-				ID:           uuid.New().String(), // Prevent null ID crash
-				HotelID:      body.HotelID,
-				Name:         body.Name,
-				Category:     body.Category,
-				Unit:         body.Unit,
-				CurrentStock: body.Quantity,
+			// 🚨 IRON-CLAD BACKEND VALIDATION
+			if usage.QuantityUsed > item.CurrentStock {
+				tx.Rollback() // Stop everything
+				c.JSON(400, gin.H{"error": "Insufficient stock", "itemName": item.Name, "available": item.CurrentStock})
+				return
 			}
-			if err := tx.Create(&item).Error; err != nil {
-				return err
+
+			costUsed := usage.QuantityUsed * item.LastUnitPrice
+			item.CurrentStock -= usage.QuantityUsed
+			tx.Save(&item)
+
+			usageLog := models.UsageLog{
+				ID:              generateLogID(),
+				InventoryItemID: item.ID,
+				ItemName:        item.Name,
+				QuantityUsed:    usage.QuantityUsed,
+				CostUsed:        costUsed,
+				HotelID:         body.HotelID,
+				CreatedAt:       time.Now(),
 			}
-		} else {
-			// 🚨 FIX: Strict camelCase "currentStock"
-			if err := tx.Model(&item).Updates(map[string]interface{}{
-				"\"currentStock\"": item.CurrentStock + body.Quantity,
-				"category":         body.Category,
-				"unit":             body.Unit,
-			}).Error; err != nil {
-				return err
-			}
+			tx.Create(&usageLog)
 		}
-
-		supplier := body.Supplier
-		if supplier == "" {
-			supplier = "Local Market"
-		}
-
-		// Save the log directly to the Prisma-created table
-		log := map[string]interface{}{
-			"id":              uuid.New().String(), // Prevent null ID crash
-			"hotelId":         body.HotelID,
-			"inventoryItemId": item.ID,
-			"quantityAdded":   body.Quantity,
-			"totalCost":       body.TotalCost,
-			"unitPrice":       unitPrice,
-			"supplier":        supplier,
-			"createdAt":       time.Now(),
-		}
-		return tx.Table("ProcurementLog").Create(&log).Error
-	})
-
-	if err != nil {
-		c.JSON(500, gin.H{"error": "Failed to add stock"})
-		return
-	}
-	c.JSON(200, gin.H{"success": true})
-}
-
-// PATCH: Edit Item
-func EditInventoryItem(c *gin.Context) {
-	// 🚨 FIX: Decode directly into the struct so GORM uses the strict gorm:"column:..." tags
-	var updateData models.InventoryItem
-	if err := c.BindJSON(&updateData); err != nil {
-		c.JSON(400, gin.H{"error": "Invalid Data"})
-		return
 	}
 
-	config.DB.Model(&models.InventoryItem{}).Where("id = ?", updateData.ID).Updates(updateData)
-	c.JSON(200, gin.H{"success": true})
-}
-
-// DELETE: Remove an item entirely
-func DeleteInventoryItem(c *gin.Context) {
-	id := c.Query("id")
-	if id == "" {
-		c.JSON(400, gin.H{"error": "Missing ID"})
-		return
-	}
-	config.DB.Where("id = ?", id).Delete(&models.InventoryItem{})
+	tx.Commit()
 	c.JSON(200, gin.H{"success": true})
 }
