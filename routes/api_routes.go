@@ -1,0 +1,103 @@
+package routes
+
+import (
+	"delivery-backend/controllers"
+
+	"github.com/gin-gonic/gin"
+)
+
+func SetupRoutes(r *gin.Engine) {
+
+	// ==========================================
+	// 🍔 MENU & ADMIN CATEGORIES
+	// ==========================================
+
+	// Customer Menu Routes (Uses Redis Cache)
+	menu := r.Group("/api/menu")
+	{
+		menu.GET("", controllers.GetMenu)
+		menu.PATCH("", controllers.UpdateBulkPrices)
+		menu.POST("", controllers.CreateMenuItem)
+	}
+
+	// Enterprise Admin Routes (Dual-Pane Lazy Loading)
+	r.GET("/api/admin/categories", controllers.GetCategoriesOnly)
+	r.GET("/api/admin/categories/:categoryId/items", controllers.GetItemsByCategory)
+
+	// Category Management
+	r.POST("/api/categories", controllers.CreateCategory)
+	r.DELETE("/api/categories/:id", controllers.DeleteCategory)
+
+	// Individual Food Item Management
+	items := r.Group("/api/items")
+	{
+		items.PUT("/:id", controllers.UpdateSingleMenuItem)
+		items.PATCH("/:id", controllers.UpdateSingleMenuItem) // Support both PUT and PATCH!
+		items.DELETE("/:id", controllers.DeleteSingleMenuItem)
+	}
+
+	// ==========================================
+	// 🏢 CORE HOTEL & AUTH
+	// ==========================================
+
+	// Setup & Auth
+	r.POST("/api/setup-hotel", controllers.SetupHotel)
+	r.POST("/api/customer/auth", controllers.HandleAuth)
+
+	// Hotel Info
+	hotel := r.Group("/api/hotel")
+	{
+		hotel.GET("", controllers.GetHotel)
+	}
+
+	// ==========================================
+	// 📦 INVENTORY & OPERATIONS
+	// ==========================================
+
+	inventory := r.Group("/api/inventory")
+	{
+		inventory.GET("", controllers.GetInventory)
+		inventory.POST("", controllers.AddStock)
+		inventory.PATCH("", controllers.EditInventoryItem)
+		inventory.DELETE("", controllers.DeleteInventoryItem)
+	}
+
+	// ==========================================
+	// 🛒 ORDERS & REVENUE
+	// ==========================================
+
+	orders := r.Group("/api/orders")
+	{
+		orders.GET("", controllers.GetOrders)
+		orders.POST("", controllers.CreateOrder)
+		orders.PATCH("/:id", controllers.UpdateOrderStatus)
+	}
+
+	r.GET("/api/revenue", controllers.GetRevenueDashboard)
+
+	// ==========================================
+	// 📢 MARKETING
+	// ==========================================
+
+	marketing := r.Group("/api/marketing")
+	{
+		marketing.GET("", controllers.GetMarketingData)
+		marketing.POST("", controllers.UpdateMarketing)
+	}
+
+	// ==========================================
+	// 🪑 TABLES & FLOOR PLAN
+	// ==========================================
+
+	tables := r.Group("/api/tables")
+	{
+		tables.POST("", controllers.CreateTable)
+		tables.DELETE("/:id", controllers.DeleteTable)
+	}
+
+	floorPlan := r.Group("/api/floor-plan")
+	{
+		floorPlan.GET("", controllers.GetFloorPlan)
+		floorPlan.PATCH("/edit-seats", controllers.EditSeats)
+	}
+}
