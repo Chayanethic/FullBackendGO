@@ -103,6 +103,8 @@ func SetupRoutes(r *gin.Engine) {
 	{
 		marketing.GET("", controllers.GetMarketingData)
 		marketing.POST("", controllers.UpdateMarketing)
+		// 🚨 ADD THIS NEW ROUTE:
+		marketing.GET("/campaigns", controllers.GetActiveCampaigns)
 	}
 
 	// ==========================================

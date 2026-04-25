@@ -251,17 +251,34 @@ func GetCustomerInsightsHQ(c *gin.Context) {
 func GetAssets(c *gin.Context) {
 	config.DB.AutoMigrate(&AssetImage{}) // Ensure table exists
 	var assets []AssetImage
+	var total int64
+
 	search := c.Query("search")
+	category := c.Query("category")
+	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
+	limit := 15 // 🚨 Only fetch 15 images at a time!
+	offset := (page - 1) * limit
 
 	query := config.DB.Model(&AssetImage{})
+
 	if search != "" {
 		query = query.Where("name ILIKE ? OR category ILIKE ?", "%"+search+"%", "%"+search+"%")
 	}
+	if category != "" && category != "ALL" {
+		query = query.Where("category = ?", category)
+	}
 
-	// 🚨 FIX: Changed "createdAt" to "created_at" to match GORM's default PostgreSQL naming
-	query.Order("created_at desc").Find(&assets)
+	// Count total for "Load More" logic
+	query.Count(&total)
 
-	c.JSON(200, gin.H{"success": true, "assets": assets})
+	// Fetch only the specific chunk of images
+	query.Order("created_at desc").Limit(limit).Offset(offset).Find(&assets)
+
+	c.JSON(200, gin.H{
+		"success": true,
+		"assets":  assets,
+		"hasMore": int64(page*limit) < total, // Tells React if there are more images
+	})
 }
 
 func CreateAsset(c *gin.Context) {

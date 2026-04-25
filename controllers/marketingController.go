@@ -1,20 +1,21 @@
 package controllers
 
 import (
+	"context"
 	"delivery-backend/config"
 	"delivery-backend/models"
+	"encoding/json"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 )
 
-// Custom struct to hold the MenuItem + TotalSold calculation
 type ItemWithSales struct {
 	models.MenuItem
-	TotalSold int `json:"totalSold"`
+	TotalSold int `json:"totalSold" gorm:"column:total_sold"`
 }
 
-// GET: Fetch Marketing Data
 func GetMarketingData(c *gin.Context) {
 	hotelId := c.Query("hotelId")
 	if hotelId == "" {
@@ -22,9 +23,17 @@ func GetMarketingData(c *gin.Context) {
 		return
 	}
 
-	// 1. Fetch Items and dynamically calculate "Total Sold" using raw SQL for massive speed!
+	cacheKey := "marketing:" + hotelId
+	if config.RedisClient != nil {
+		cached, err := config.RedisClient.Get(context.Background(), cacheKey).Result()
+		if err == nil {
+			c.Header("Content-Type", "application/json")
+			c.String(200, cached)
+			return
+		}
+	}
+
 	var itemsWithSales []ItemWithSales
-	// 🚨 FIX: Replaced m.hotel_id and oi.menu_item_id with exact Prisma double-quotes
 	config.DB.Raw(`
 		SELECT m.*, COALESCE(SUM(oi.quantity), 0) as total_sold 
 		FROM "MenuItem" m 
@@ -34,29 +43,62 @@ func GetMarketingData(c *gin.Context) {
 		ORDER BY total_sold DESC
 	`, hotelId).Scan(&itemsWithSales)
 
-	// 2. Fetch or Create Loyalty Program
 	var loyalty models.LoyaltyProgram
-	// 🚨 FIX: Replaced "hotel_id" with "\"hotelId\""
 	config.DB.Where("\"hotelId\" = ?", hotelId).FirstOrCreate(&loyalty, models.LoyaltyProgram{HotelID: hotelId})
 
-	// 3. Fetch or Create Marketing Settings
 	var settings models.MarketingSettings
-	// 🚨 FIX: Replaced "hotel_id" with "\"hotelId\""
 	config.DB.Where("\"hotelId\" = ?", hotelId).FirstOrCreate(&settings, models.MarketingSettings{HotelID: hotelId})
 
-	c.JSON(200, gin.H{
+	response := gin.H{
 		"items":    itemsWithSales,
 		"loyalty":  loyalty,
 		"settings": settings,
-	})
+	}
+
+	if config.RedisClient != nil {
+		jsonBytes, _ := json.Marshal(response)
+		config.RedisClient.Set(context.Background(), cacheKey, jsonBytes, 1*time.Hour)
+	}
+
+	c.JSON(200, response)
 }
 
-// POST: Modular Update System
+// 🚨 FAST, LIGHTWEIGHT API: Zero SQL Spam!
+func GetActiveCampaigns(c *gin.Context) {
+	hotelId := c.Query("hotelId")
+	if hotelId == "" {
+		c.JSON(400, gin.H{"error": "Missing hotelId"})
+		return
+	}
+
+	cacheKey := "campaigns:" + hotelId
+	if config.RedisClient != nil {
+		cached, err := config.RedisClient.Get(context.Background(), cacheKey).Result()
+		if err == nil {
+			c.Header("Content-Type", "application/json")
+			c.String(200, cached)
+			return
+		}
+	}
+
+	var campaigns []models.MenuItem
+	config.DB.Where("\"hotelId\" = ? AND (\"promotionLabel\" IS NOT NULL AND \"promotionLabel\" != '' OR \"isHero\" = true) AND \"isAvailable\" = true", hotelId).Find(&campaigns)
+
+	response := gin.H{"success": true, "campaigns": campaigns}
+
+	if config.RedisClient != nil {
+		jsonBytes, _ := json.Marshal(response)
+		config.RedisClient.Set(context.Background(), cacheKey, jsonBytes, 1*time.Hour)
+	}
+
+	c.JSON(200, response)
+}
+
 func UpdateMarketing(c *gin.Context) {
 	var body struct {
 		Action  string      `json:"action"`
 		HotelID string      `json:"hotelId"`
-		Payload interface{} `json:"payload"` // Flexible payload
+		Payload interface{} `json:"payload"`
 	}
 
 	if err := c.BindJSON(&body); err != nil {
@@ -64,20 +106,27 @@ func UpdateMarketing(c *gin.Context) {
 		return
 	}
 
+	// Only AutoMigrate when SAVING settings (happens very rarely, completely safe)
+	config.DB.AutoMigrate(&models.LoyaltyProgram{}, &models.MarketingSettings{}, &models.MenuItem{})
+
 	if body.Action == "UPDATE_LOYALTY" {
-		// 🚨 FIX: Strict column check for updates
 		config.DB.Model(&models.LoyaltyProgram{}).Where("\"hotelId\" = ?", body.HotelID).Updates(body.Payload)
 	} else if body.Action == "UPDATE_SETTINGS" {
-		// 🚨 FIX: Strict column check for updates
 		config.DB.Model(&models.MarketingSettings{}).Where("\"hotelId\" = ?", body.HotelID).Updates(body.Payload)
 	} else if body.Action == "UPDATE_ITEMS" {
-		// Convert payload to a list of maps for updating
 		items := body.Payload.([]interface{})
 		config.DB.Transaction(func(tx *gorm.DB) error {
 			for _, i := range items {
 				itemData := i.(map[string]interface{})
 				id := itemData["id"].(string)
-				delete(itemData, "id") // Don't try to update the ID
+
+				delete(itemData, "id")
+				delete(itemData, "totalSold")
+				delete(itemData, "total_sold")
+
+				if dp, exists := itemData["discountPrice"]; exists && dp == "" {
+					itemData["discountPrice"] = nil
+				}
 
 				if err := tx.Model(&models.MenuItem{}).Where("id = ?", id).Updates(itemData).Error; err != nil {
 					return err
@@ -86,10 +135,15 @@ func UpdateMarketing(c *gin.Context) {
 			return nil
 		})
 
-		// 🚨 CLEAR CACHE: Because menu items were updated!
 		if config.RedisClient != nil {
-			config.RedisClient.Del(config.Ctx, "menu:"+body.HotelID)
+			config.RedisClient.Del(context.Background(), "menu:"+body.HotelID)
 		}
+	}
+
+	// 🚨 CLEAR CACHES so customer app instantly gets new rules
+	if config.RedisClient != nil {
+		config.RedisClient.Del(context.Background(), "marketing:"+body.HotelID)
+		config.RedisClient.Del(context.Background(), "campaigns:"+body.HotelID)
 	}
 
 	c.JSON(200, gin.H{"success": true})
