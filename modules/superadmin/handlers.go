@@ -10,13 +10,17 @@ import (
 )
 
 func GetGlobalDashboard(c *gin.Context) {
-	var lastSnapshot PlatformSnapshot
+	// 🚨 MANUAL OVERRIDE: If the frontend requests a hard refresh, run the 3 AM job NOW!
+	forceRefresh := c.Query("forceRefresh") == "true"
+	if forceRefresh {
+		RunDailySnapshot()
+	}
 
-	// Fetch instantly from our isolated table
+	var lastSnapshot PlatformSnapshot
 	result := config.DB.Order("date desc").First(&lastSnapshot)
 
 	if result.Error != nil {
-		RunDailySnapshot() // Force a run if the table is empty
+		RunDailySnapshot()
 		config.DB.Order("date desc").First(&lastSnapshot)
 	}
 
@@ -99,16 +103,54 @@ func GetRestaurantInsights(c *gin.Context) {
 		}})
 		return
 
+	// Inside GetRestaurantInsights:
+
 	case "inventory":
-		// Katchamal / Raw Material Estimate based on COGS
+		// 1. Total Revenue (All Time)
 		var allTimeRev float64
 		config.DB.Model(&models.Order{}).Where("\"hotelId\" = ? AND status != 'CANCELLED'", hotelId).Select("COALESCE(SUM(\"totalAmount\"), 0)").Scan(&allTimeRev)
 
-		estimatedKatchamal := allTimeRev * 0.32 // 32% food cost industry standard
+		// 2. Total Import Spend (How much they spent buying stock)
+		var totalImportSpend float64
+		config.DB.Table("\"StockLog\"").
+			Joins("JOIN \"InventoryItem\" on \"InventoryItem\".id = \"StockLog\".\"inventoryItemId\"").
+			Where("\"InventoryItem\".\"hotelId\" = ?", hotelId).
+			Select("COALESCE(SUM(\"StockLog\".\"totalCost\"), 0)").Scan(&totalImportSpend)
+
+		// 3. Raw Material Used (Exact Usage Cost)
+		var inventoryCost float64
+		config.DB.Table("\"UsageLog\"").
+			Where("\"hotelId\" = ?", hotelId).
+			Select("COALESCE(SUM(\"costUsed\"), 0)").Scan(&inventoryCost)
+
+		// 4. Wastage & Loss (Exact Spoilage Cost)
+		var wastageLoss float64
+		config.DB.Table("\"WastageLog\"").
+			Where("\"hotelId\" = ?", hotelId).
+			Select("COALESCE(SUM(\"costLost\"), 0)").Scan(&wastageLoss)
+
+		// 5. TRUE PROFIT Calculation
+		trueProfit := allTimeRev - inventoryCost - wastageLoss
+
+		// Smart Health Status Logic
+		healthStatus := "EXCELLENT"
+		if allTimeRev > 0 {
+			if wastageLoss > (allTimeRev * 0.10) { // If wastage is > 10% of revenue
+				healthStatus = "HIGH WASTAGE"
+			} else if inventoryCost > (allTimeRev * 0.40) { // If food cost is > 40% of revenue
+				healthStatus = "HIGH FOOD COST"
+			}
+		} else if allTimeRev == 0 && (inventoryCost > 0 || wastageLoss > 0) {
+			healthStatus = "LOSSING MONEY"
+		}
 
 		c.JSON(200, gin.H{"success": true, "data": gin.H{
-			"estimatedInventoryCost": estimatedKatchamal,
-			"healthStatus":           "GOOD", // You can expand this logic later
+			"allTimeRevenue":   allTimeRev,
+			"totalImportSpend": totalImportSpend,
+			"inventoryCost":    inventoryCost,
+			"wastageLoss":      wastageLoss,
+			"trueProfit":       trueProfit,
+			"healthStatus":     healthStatus,
 		}})
 		return
 

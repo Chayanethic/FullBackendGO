@@ -53,24 +53,25 @@ func SetupRoutes(r *gin.Engine) {
 	// ==========================================
 	// 📦 INVENTORY & OPERATIONS
 	// ==========================================
-	// ==========================================
-	// 📦 INVENTORY & OPERATIONS
-	// ==========================================
 
 	inventory := r.Group("/api/inventory")
 	{
 		inventory.GET("/summary", controllers.GetInventorySummary)
 		inventory.GET("/items", controllers.GetInventoryItems)
 
+		// 🚨 THE MISSING ROUTE ADDED HERE!
+		inventory.GET("/analytics", controllers.GetInventoryAnalytics)
+
 		inventory.POST("/invoice", controllers.ReceiveInvoice)
 		inventory.PATCH("", controllers.EditInventoryItem)
 		inventory.DELETE("", controllers.DeleteInventoryItem)
 
-		// 🚨 NEW WASTAGE ROUTES
+		// 🚨 WASTAGE ROUTES
 		inventory.POST("/wastage", controllers.ReportWastage)
 		inventory.GET("/wastage", controllers.GetWastageLogs)
 		inventory.DELETE("/wastage/clean", controllers.CleanWastageRoom)
-		// 🚨 NEW USAGE ROUTE
+
+		// 🚨 USAGE ROUTE
 		inventory.POST("/usage", controllers.RecordBulkUsage)
 	}
 

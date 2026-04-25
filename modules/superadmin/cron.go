@@ -14,21 +14,25 @@ func RunDailySnapshot() {
 	var totalRev float64
 
 	config.DB.Model(&models.Hotel{}).Count(&totalHotels)
-	config.DB.Model(&models.Customer{}).Count(&totalCustomers) // 🚨 COUNT UNIQUE CUSTOMERS
+	config.DB.Model(&models.Customer{}).Count(&totalCustomers)
 	config.DB.Model(&models.Order{}).Where("status != 'CANCELLED'").Count(&totalOrders)
 	config.DB.Model(&models.Order{}).Where("status != 'CANCELLED'").Select("COALESCE(SUM(\"totalAmount\"), 0)").Scan(&totalRev)
 
+	// 🚨 FIX: Truncate time so Manual Hard Refreshes update TODAY'S record securely
+	today := time.Now().Truncate(24 * time.Hour)
+
 	snapshot := PlatformSnapshot{
-		Date:                time.Now(),
+		Date:                today,
 		TotalHotels:         totalHotels,
 		TotalOrders:         totalOrders,
-		TotalCustomers:      totalCustomers, // 🚨 SAVE METRIC
+		TotalCustomers:      totalCustomers,
 		GrossPlatformVolume: totalRev,
 		OurCommission:       totalRev * 0.02,
 		CreatedAt:           time.Now(),
 	}
 
 	config.DB.AutoMigrate(&PlatformSnapshot{})
-	config.DB.Where(PlatformSnapshot{Date: snapshot.Date}).Assign(snapshot).FirstOrCreate(&snapshot)
-	fmt.Println("✅ HQ Snapshot Saved.")
+	// 🚨 FIX: Assigns new data to today's date instead of duplicating
+	config.DB.Where(PlatformSnapshot{Date: today}).Assign(snapshot).FirstOrCreate(&snapshot)
+	fmt.Println("✅ HQ Snapshot Saved & Updated.")
 }

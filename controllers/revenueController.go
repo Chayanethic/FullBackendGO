@@ -33,7 +33,7 @@ type AdvancedAnalytics struct {
 	TopItems      []TopItem `json:"topItems"`
 	InventoryCost float64   `json:"inventoryCost"`
 	WastageLoss   float64   `json:"wastageLoss"`
-	ProjectedRev  float64   `json:"projectedRev"`
+	Profit        float64   `json:"profit"` // 🚨 Replaced ProjectedRev with True Profit
 }
 
 func GetRevenueDashboard(c *gin.Context) {
@@ -60,20 +60,16 @@ func GetRevenueDashboard(c *gin.Context) {
 		endDate = time.Now().Format("2006-01-02")
 	}
 
-	// 🚨 REDIS CACHE CHECK (This cache is perfectly safe because OrderController clears it instantly)
 	cacheKey := fmt.Sprintf("revenue:%s:%s:%s:p%d:ana%v", hotelId, startDate, endDate, page, isAnalyze)
 
 	if config.RedisClient != nil && !isDownload && !forceRefresh {
 		cachedData, err := config.RedisClient.Get(config.Ctx, cacheKey).Result()
 		if err == nil {
-			fmt.Println("⚡ Served Revenue from Redis (0 DB Cost)")
 			c.Header("Content-Type", "application/json")
 			c.String(200, cachedData)
 			return
 		}
 	}
-
-	fmt.Println("🐢 Calculating Revenue via PostgreSQL")
 
 	startDateTime := startDate + " 00:00:00"
 	endDateTime := endDate + " 23:59:59"
@@ -101,11 +97,26 @@ func GetRevenueDashboard(c *gin.Context) {
 			GROUP BY m.id, m.name ORDER BY total_sold DESC LIMIT 5
 		`, hotelId, startDateTime, endDateTime).Scan(&topItems)
 
+		// 🚨 REAL RAW MATERIAL COST (From Daily Usage Page)
+		var inventoryCost float64
+		config.DB.Table("\"UsageLog\"").
+			Where("\"hotelId\" = ? AND \"createdAt\" BETWEEN ? AND ?", hotelId, startDateTime, endDateTime).
+			Select("COALESCE(SUM(\"costUsed\"), 0)").Scan(&inventoryCost)
+
+		// 🚨 REAL WASTAGE COST (From Wastage Room)
+		var wastageLoss float64
+		config.DB.Table("\"WastageLog\"").
+			Where("\"hotelId\" = ? AND \"createdAt\" BETWEEN ? AND ?", hotelId, startDateTime, endDateTime).
+			Select("COALESCE(SUM(\"costLost\"), 0)").Scan(&wastageLoss)
+
+		// 🚨 TRUE PROFIT CALCULATION
+		profit := periodRev - inventoryCost - wastageLoss
+
 		advancedData = &AdvancedAnalytics{
 			TopItems:      topItems,
-			InventoryCost: periodRev * 0.32,
-			WastageLoss:   periodRev * 0.05,
-			ProjectedRev:  (periodRev / 7.0) * 7,
+			InventoryCost: inventoryCost,
+			WastageLoss:   wastageLoss,
+			Profit:        profit,
 		}
 	}
 
@@ -122,9 +133,9 @@ func GetRevenueDashboard(c *gin.Context) {
 	var chartData []ChartData
 	if page == 1 {
 		config.DB.Raw(`
-			SELECT TO_CHAR(DATE("createdAt"), 'Mon DD') as date, COALESCE(SUM("totalAmount"), 0) as amount
+			SELECT TO_CHAR(DATE("createdAt" AT TIME ZONE 'Asia/Kolkata'), 'Mon DD') as date, COALESCE(SUM("totalAmount"), 0) as amount
 			FROM "Order" WHERE "hotelId" = ? AND status != 'CANCELLED' AND "createdAt" BETWEEN ? AND ?
-			GROUP BY DATE("createdAt") ORDER BY DATE("createdAt") ASC
+			GROUP BY DATE("createdAt" AT TIME ZONE 'Asia/Kolkata') ORDER BY DATE("createdAt" AT TIME ZONE 'Asia/Kolkata') ASC
 		`, hotelId, startDateTime, endDateTime).Scan(&chartData)
 	}
 
@@ -153,7 +164,6 @@ func GetRevenueDashboard(c *gin.Context) {
 		"advancedStats": advancedData,
 	}
 
-	// 🚨 LONG CACHE (Safe because it gets invalidated by orderController)
 	if config.RedisClient != nil && !isDownload {
 		jsonBytes, _ := json.Marshal(responseData)
 		config.RedisClient.Set(config.Ctx, cacheKey, jsonBytes, 24*time.Hour)

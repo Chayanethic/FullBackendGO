@@ -29,6 +29,9 @@ func ensureMigrated() {
 	})
 }
 
+// =====================================
+// 1. INVENTORY SUMMARY & VALUATION
+// =====================================
 func GetInventorySummary(c *gin.Context) {
 	ensureMigrated()
 	hotelId := c.Query("hotelId")
@@ -54,8 +57,7 @@ func GetInventorySummary(c *gin.Context) {
 		Where("\"hotelId\" = ? AND \"createdAt\" >= ?", hotelId, firstOfMonth).
 		Select("COALESCE(SUM(\"costLost\"), 0)").Scan(&monthlyLoss)
 
-	// 🚨 FIX: SMART VALUATION CALCULATOR
-	// Checks LastUnitPrice first. If 0 (old items), falls back to the StockLog receipts.
+	// 🚨 SMART VALUATION CALCULATOR (Prevents NaN and 0 values)
 	var totalValuation float64
 	config.DB.Raw(`
 		SELECT COALESCE(SUM("InventoryItem"."currentStock" * CASE 
@@ -88,6 +90,9 @@ func GetInventorySummary(c *gin.Context) {
 	})
 }
 
+// =====================================
+// 2. PAGINATED ITEMS FETCH
+// =====================================
 func GetInventoryItems(c *gin.Context) {
 	hotelId := c.Query("hotelId")
 	category := c.Query("category")
@@ -124,6 +129,9 @@ func GetInventoryItems(c *gin.Context) {
 	c.JSON(200, gin.H{"items": items, "hasMore": hasMore, "total": total})
 }
 
+// =====================================
+// 3. RECEIVE BILL (FORDO)
+// =====================================
 func ReceiveInvoice(c *gin.Context) {
 	ensureMigrated()
 	var body struct {
@@ -183,6 +191,9 @@ func ReceiveInvoice(c *gin.Context) {
 	c.JSON(200, gin.H{"success": true, "totalCost": totalInvoiceCost})
 }
 
+// =====================================
+// 4. EDIT & DELETE
+// =====================================
 func EditInventoryItem(c *gin.Context) {
 	var body struct {
 		ID            string  `json:"id"`
@@ -208,6 +219,9 @@ func DeleteInventoryItem(c *gin.Context) {
 	c.JSON(200, gin.H{"success": true})
 }
 
+// =====================================
+// 5. WASTAGE & SPOILAGE ROOM
+// =====================================
 func ReportWastage(c *gin.Context) {
 	var body struct {
 		InventoryItemID string  `json:"inventoryItemId"`
@@ -264,7 +278,9 @@ func CleanWastageRoom(c *gin.Context) {
 	c.JSON(200, gin.H{"success": true})
 }
 
-// 🚨 UPDATED DAILY USAGE (WITH STRICT VALIDATION)
+// =====================================
+// 6. DAILY USAGE (CLOSING STOCK)
+// =====================================
 func RecordBulkUsage(c *gin.Context) {
 	ensureMigrated()
 	var body struct {
@@ -290,9 +306,9 @@ func RecordBulkUsage(c *gin.Context) {
 		var item models.InventoryItem
 		if err := tx.Where("id = ? AND \"hotelId\" = ?", usage.ID, body.HotelID).First(&item).Error; err == nil {
 
-			// 🚨 IRON-CLAD BACKEND VALIDATION
+			// 🚨 STRICT VALIDATION: Blocks negative inventory
 			if usage.QuantityUsed > item.CurrentStock {
-				tx.Rollback() // Stop everything
+				tx.Rollback()
 				c.JSON(400, gin.H{"error": "Insufficient stock", "itemName": item.Name, "available": item.CurrentStock})
 				return
 			}
@@ -316,4 +332,112 @@ func RecordBulkUsage(c *gin.Context) {
 
 	tx.Commit()
 	c.JSON(200, gin.H{"success": true})
+}
+
+// =====================================
+// =====================================
+// 7. ENTERPRISE REPORTS & ANALYTICS
+// =====================================
+func GetInventoryAnalytics(c *gin.Context) {
+	hotelId := c.Query("hotelId")
+	timeframe := c.Query("timeframe") // "1m", "3m", "6m", "1y"
+
+	now := time.Now()
+	var startDate time.Time
+
+	switch timeframe {
+	case "3m":
+		startDate = now.AddDate(0, -3, 0)
+	case "6m":
+		startDate = now.AddDate(0, -6, 0)
+	case "1y":
+		startDate = now.AddDate(-1, 0, 0)
+	default:
+		startDate = now.AddDate(0, -1, 0) // Default: Last 1 Month
+	}
+
+	var totalSpend float64
+	config.DB.Table("\"StockLog\"").
+		Joins("JOIN \"InventoryItem\" on \"InventoryItem\".id = \"StockLog\".\"inventoryItemId\"").
+		Where("\"InventoryItem\".\"hotelId\" = ? AND \"StockLog\".\"createdAt\" >= ?", hotelId, startDate).
+		Select("COALESCE(SUM(\"StockLog\".\"totalCost\"), 0)").Scan(&totalSpend)
+
+	var totalLoss float64
+	config.DB.Table("\"WastageLog\"").
+		Where("\"hotelId\" = ? AND \"createdAt\" >= ?", hotelId, startDate).
+		Select("COALESCE(SUM(\"costLost\"), 0)").Scan(&totalLoss)
+
+	// 🚨 FIX 1: IST Timezone Correction for Monthly Graph
+	type MonthTrend struct {
+		Month string  `json:"month" gorm:"column:month"`
+		Total float64 `json:"total" gorm:"column:total"`
+	}
+	var monthlyTrends []MonthTrend
+	config.DB.Raw(`
+		SELECT TO_CHAR("StockLog"."createdAt" AT TIME ZONE 'Asia/Kolkata', 'Mon YYYY') as "month", COALESCE(SUM("StockLog"."totalCost"), 0) as "total"
+		FROM "StockLog"
+		JOIN "InventoryItem" on "InventoryItem".id = "StockLog"."inventoryItemId"
+		WHERE "InventoryItem"."hotelId" = ? AND "StockLog"."createdAt" >= ?
+		GROUP BY TO_CHAR("StockLog"."createdAt" AT TIME ZONE 'Asia/Kolkata', 'Mon YYYY'), DATE_TRUNC('month', "StockLog"."createdAt" AT TIME ZONE 'Asia/Kolkata')
+		ORDER BY DATE_TRUNC('month', "StockLog"."createdAt" AT TIME ZONE 'Asia/Kolkata') ASC
+	`, hotelId, startDate).Scan(&monthlyTrends)
+
+	// 🚨 FIX 2: IST Timezone Correction for Daily Graph
+	type DailyTrend struct {
+		Date  time.Time `json:"date" gorm:"column:date"`
+		Total float64   `json:"total" gorm:"column:total"`
+	}
+	var dailyTrends []DailyTrend
+	config.DB.Raw(`
+		SELECT DATE("StockLog"."createdAt" AT TIME ZONE 'Asia/Kolkata') as "date", COALESCE(SUM("StockLog"."totalCost"), 0) as "total"
+		FROM "StockLog"
+		JOIN "InventoryItem" on "InventoryItem".id = "StockLog"."inventoryItemId"
+		WHERE "InventoryItem"."hotelId" = ? AND "StockLog"."createdAt" >= ?
+		GROUP BY DATE("StockLog"."createdAt" AT TIME ZONE 'Asia/Kolkata')
+		ORDER BY DATE("StockLog"."createdAt" AT TIME ZONE 'Asia/Kolkata') ASC
+	`, hotelId, startDate).Scan(&dailyTrends)
+
+	// 🚨 FIX 3: Strict Struct Mapping to ensure Supplier UI works
+	type SupplierStat struct {
+		Supplier  string  `json:"supplier" gorm:"column:supplier"`
+		TotalCost float64 `json:"totalCost" gorm:"column:totalCost"`
+		BillCount int     `json:"billCount" gorm:"column:billCount"`
+	}
+	var suppliers []SupplierStat
+	config.DB.Table("\"StockLog\"").
+		Select("COALESCE(NULLIF(\"StockLog\".supplier, ''), 'Local Market') as \"supplier\", SUM(\"StockLog\".\"totalCost\") as \"totalCost\", COUNT(\"StockLog\".id) as \"billCount\"").
+		Joins("JOIN \"InventoryItem\" on \"InventoryItem\".id = \"StockLog\".\"inventoryItemId\"").
+		Where("\"InventoryItem\".\"hotelId\" = ? AND \"StockLog\".\"createdAt\" >= ?", hotelId, startDate).
+		Group("COALESCE(NULLIF(\"StockLog\".supplier, ''), 'Local Market')").
+		Order("\"totalCost\" DESC").
+		Scan(&suppliers)
+
+	type Bill struct {
+		ID        string    `json:"id"`
+		Date      time.Time `json:"date" gorm:"column:date"`
+		ItemName  string    `json:"itemName" gorm:"column:itemName"`
+		Quantity  float64   `json:"quantity" gorm:"column:quantity"`
+		Unit      string    `json:"unit" gorm:"column:unit"`
+		TotalCost float64   `json:"totalCost" gorm:"column:totalCost"`
+		UnitPrice float64   `json:"unitPrice" gorm:"column:unitPrice"`
+		Supplier  string    `json:"supplier" gorm:"column:supplier"`
+	}
+	var recentBills []Bill
+	config.DB.Table("\"StockLog\"").
+		Select("\"StockLog\".id, \"StockLog\".\"createdAt\" as \"date\", \"InventoryItem\".name as \"itemName\", \"StockLog\".\"quantityAdded\" as \"quantity\", \"InventoryItem\".unit, \"StockLog\".\"totalCost\", \"StockLog\".\"unitPrice\", COALESCE(NULLIF(\"StockLog\".supplier, ''), 'Local Market') as \"supplier\"").
+		Joins("JOIN \"InventoryItem\" on \"InventoryItem\".id = \"StockLog\".\"inventoryItemId\"").
+		Where("\"InventoryItem\".\"hotelId\" = ? AND \"StockLog\".\"createdAt\" >= ?", hotelId, startDate).
+		Order("\"StockLog\".\"createdAt\" DESC").
+		Limit(10).
+		Scan(&recentBills)
+
+	c.JSON(200, gin.H{
+		"timeframe":     timeframe,
+		"totalSpend":    totalSpend,
+		"totalLoss":     totalLoss,
+		"monthlyTrends": monthlyTrends,
+		"dailyTrends":   dailyTrends,
+		"supplierStats": suppliers,
+		"recentBills":   recentBills,
+	})
 }
