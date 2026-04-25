@@ -227,3 +227,40 @@ func UpdateBulkPrices(c *gin.Context) {
 
 	c.JSON(200, gin.H{"success": true})
 }
+
+// controllers/menuController.go
+
+// GetGlobalAssets fetches assets for Restaurant Managers to use in their menus
+func GetGlobalAssets(c *gin.Context) {
+	// We use the table name created by Superadmin
+	type AssetLight struct {
+		ID       string `json:"id"`
+		Name     string `json:"name"`
+		ImageUrl string `json:"imageUrl" gorm:"column:image_url"`
+		Category string `json:"category"`
+	}
+	var assets []AssetLight
+
+	// Heavy caching to keep DB bills low
+	cacheKey := "global_menu_assets"
+	if config.RedisClient != nil {
+		cached, err := config.RedisClient.Get(config.Ctx, cacheKey).Result()
+		if err == nil {
+			c.Header("Content-Type", "application/json")
+			c.String(200, cached)
+			return
+		}
+	}
+
+	// Only fetch necessary fields from the asset_images table
+	config.DB.Table("asset_images").Select("id, name, image_url, category").Order("created_at desc").Find(&assets)
+
+	response := gin.H{"success": true, "assets": assets}
+
+	if config.RedisClient != nil {
+		jsonBytes, _ := json.Marshal(response)
+		config.RedisClient.Set(config.Ctx, cacheKey, jsonBytes, 24*time.Hour)
+	}
+
+	c.JSON(200, response)
+}

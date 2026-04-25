@@ -37,6 +37,13 @@ func SetupRoutes(r *gin.Engine) {
 	}
 
 	// ==========================================
+	// 🖼️ ASSET LIBRARY (GLOBAL)
+	// ==========================================
+
+	// 🚨 THE NEW ROUTE: Restaurant Managers fetching HQ Assets
+	r.GET("/api/assets", controllers.GetGlobalAssets)
+
+	// ==========================================
 	// 🏢 CORE HOTEL & AUTH
 	// ==========================================
 

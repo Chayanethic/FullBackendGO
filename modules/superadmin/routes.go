@@ -12,5 +12,10 @@ func RegisterRoutes(r *gin.Engine) {
 		// Add inside your hqGroup:
 		hqGroup.GET("/customers", GetCustomersHQ)
 		hqGroup.GET("/customers/:id/insights", GetCustomerInsightsHQ)
+
+		// 🚨 NEW ASSET LIBRARY ROUTES
+		hqGroup.GET("/assets", GetAssets)
+		hqGroup.POST("/assets", CreateAsset)
+		hqGroup.DELETE("/assets/:id", DeleteAsset)
 	}
 }

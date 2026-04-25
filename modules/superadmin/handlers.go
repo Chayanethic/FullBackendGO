@@ -4,9 +4,11 @@ import (
 	"delivery-backend/config"
 	"delivery-backend/models"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 )
 
 func GetGlobalDashboard(c *gin.Context) {
@@ -241,4 +243,48 @@ func GetCustomerInsightsHQ(c *gin.Context) {
 		c.JSON(200, gin.H{"success": true, "data": favs})
 		return
 	}
+}
+
+// ==========================================
+// 🖼️ GLOBAL ASSET IMAGE LIBRARY
+// ==========================================
+func GetAssets(c *gin.Context) {
+	config.DB.AutoMigrate(&AssetImage{}) // Ensure table exists
+	var assets []AssetImage
+	search := c.Query("search")
+
+	query := config.DB.Model(&AssetImage{})
+	if search != "" {
+		query = query.Where("name ILIKE ? OR category ILIKE ?", "%"+search+"%", "%"+search+"%")
+	}
+
+	// 🚨 FIX: Changed "createdAt" to "created_at" to match GORM's default PostgreSQL naming
+	query.Order("created_at desc").Find(&assets)
+
+	c.JSON(200, gin.H{"success": true, "assets": assets})
+}
+
+func CreateAsset(c *gin.Context) {
+	config.DB.AutoMigrate(&AssetImage{})
+	var body AssetImage
+	if err := c.BindJSON(&body); err != nil {
+		c.JSON(400, gin.H{"error": "Invalid Data"})
+		return
+	}
+
+	// Generate a unique ID for the asset
+	body.ID = "ast" + strings.ReplaceAll(uuid.New().String(), "-", "")[:12]
+	body.CreatedAt = time.Now()
+
+	if err := config.DB.Create(&body).Error; err != nil {
+		c.JSON(500, gin.H{"error": "Failed to save asset"})
+		return
+	}
+	c.JSON(200, gin.H{"success": true, "asset": body})
+}
+
+func DeleteAsset(c *gin.Context) {
+	id := c.Param("id")
+	config.DB.Where("id = ?", id).Delete(&AssetImage{})
+	c.JSON(200, gin.H{"success": true})
 }
