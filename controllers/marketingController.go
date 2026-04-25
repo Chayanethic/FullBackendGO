@@ -5,6 +5,7 @@ import (
 	"delivery-backend/config"
 	"delivery-backend/models"
 	"encoding/json"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -63,7 +64,7 @@ func GetMarketingData(c *gin.Context) {
 	c.JSON(200, response)
 }
 
-// 🚨 FAST, LIGHTWEIGHT API: Zero SQL Spam!
+// 🚨 FAST, LIGHTWEIGHT API (Now handles specific Flash Deal Items!)
 func GetActiveCampaigns(c *gin.Context) {
 	hotelId := c.Query("hotelId")
 	if hotelId == "" {
@@ -81,9 +82,20 @@ func GetActiveCampaigns(c *gin.Context) {
 		}
 	}
 
-	var campaigns []models.MenuItem
-	config.DB.Where("\"hotelId\" = ? AND (\"promotionLabel\" IS NOT NULL AND \"promotionLabel\" != '' OR \"isHero\" = true) AND \"isAvailable\" = true", hotelId).Find(&campaigns)
+	var settings models.MarketingSettings
+	config.DB.Select("flashDealType", "flashDealItemIds", "flashDealActive").Where("\"hotelId\" = ?", hotelId).First(&settings)
 
+	var campaigns []models.MenuItem
+	query := config.DB.Where("\"hotelId\" = ? AND \"isAvailable\" = true", hotelId)
+
+	if settings.FlashDealActive && settings.FlashDealType == "SPECIFIC_ITEMS" && settings.FlashDealItemIds != "" {
+		ids := strings.Split(settings.FlashDealItemIds, ",")
+		query = query.Where("(\"promotionLabel\" IS NOT NULL AND \"promotionLabel\" != '') OR \"isHero\" = true OR id IN ?", ids)
+	} else {
+		query = query.Where("\"promotionLabel\" IS NOT NULL AND \"promotionLabel\" != '' OR \"isHero\" = true")
+	}
+
+	query.Find(&campaigns)
 	response := gin.H{"success": true, "campaigns": campaigns}
 
 	if config.RedisClient != nil {
@@ -106,7 +118,6 @@ func UpdateMarketing(c *gin.Context) {
 		return
 	}
 
-	// Only AutoMigrate when SAVING settings (happens very rarely, completely safe)
 	config.DB.AutoMigrate(&models.LoyaltyProgram{}, &models.MarketingSettings{}, &models.MenuItem{})
 
 	if body.Action == "UPDATE_LOYALTY" {
@@ -140,7 +151,6 @@ func UpdateMarketing(c *gin.Context) {
 		}
 	}
 
-	// 🚨 CLEAR CACHES so customer app instantly gets new rules
 	if config.RedisClient != nil {
 		config.RedisClient.Del(context.Background(), "marketing:"+body.HotelID)
 		config.RedisClient.Del(context.Background(), "campaigns:"+body.HotelID)
