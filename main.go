@@ -5,13 +5,21 @@ import (
 	"delivery-backend/modules/superadmin" // 🚨 IMPORT HQ MODULE
 	"delivery-backend/routes"
 	"fmt" // 🚨 Needed for logs
+	"log" // 🚨 Added for .env logging
 
 	"github.com/gin-contrib/cors"
 	"github.com/gin-gonic/gin"
+	"github.com/joho/godotenv"  // 🚨 ADDED TO LOAD .env FILE
 	"github.com/robfig/cron/v3" // 🚨 IMPORT CRON
 )
 
 func main() {
+	// 🚨 THE CRUCIAL FIX: Force Go to read the .env file!
+	err := godotenv.Load()
+	if err != nil {
+		log.Println("⚠️ Warning: No .env file found. Falling back to system variables.")
+	}
+
 	r := gin.Default()
 
 	r.Use(cors.New(cors.Config{
@@ -36,7 +44,8 @@ func main() {
 	c := cron.New()
 
 	// Runs at 3:00 AM every day
-	_, err := c.AddFunc("0 3 * * *", superadmin.RunDailySnapshot)
+	// Re-using the 'err' variable safely here
+	_, err = c.AddFunc("0 3 * * *", superadmin.RunDailySnapshot)
 	if err != nil {
 		fmt.Println("❌ Failed to start Cron Job:", err)
 	} else {
