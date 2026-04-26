@@ -57,14 +57,41 @@ func GetOrders(c *gin.Context) {
 			Offset(offset).
 			Find(&orders)
 
-		var totalSpent float64
-		config.DB.Model(&models.Order{}).Where("\"customerId\" = ? AND \"hotelId\" = ?", customerId, hotelId).Select("COALESCE(SUM(\"totalAmount\"), 0)").Scan(&totalSpent)
+		// 🚨 SECURE STATS CALCULATOR (Separates All-Time vs Streak) 🚨
+		var allOrders []models.Order
+		config.DB.Where("\"customerId\" = ? AND \"hotelId\" = ?", customerId, hotelId).Order("\"createdAt\" asc").Find(&allOrders)
+
+		var loyalty models.LoyaltyProgram
+		config.DB.Where("\"hotelId\" = ?", hotelId).First(&loyalty)
+
+		var allTimeVisits int64 = 0
+		var allTimeSpent float64 = 0
+		var streakVisits int64 = 0
+		var streakSpent float64 = 0
+		minSpend := loyalty.MinSpendPerVisit
+
+		for _, o := range allOrders {
+			// 1. Always track All-Time Profile Stats
+			allTimeVisits++
+			allTimeSpent += o.TotalAmount
+
+			// 2. Track Streak Stats (Resets when reward used)
+			if o.VipRewardUsed {
+				streakVisits = 0
+				streakSpent = 0
+			} else if o.TotalAmount >= minSpend {
+				streakVisits++
+				streakSpent += o.TotalAmount
+			}
+		}
 
 		c.JSON(200, gin.H{
-			"orders":      orders,
-			"hasMore":     int64(page*limit) < totalOrders,
-			"totalVisits": totalOrders,
-			"totalSpent":  totalSpent,
+			"orders":       orders,
+			"hasMore":      int64(page*limit) < totalOrders,
+			"totalVisits":  allTimeVisits, // Goes to Profile
+			"totalSpent":   allTimeSpent,  // Goes to Profile
+			"streakVisits": streakVisits,  // Goes to VIP Goal
+			"streakSpent":  streakSpent,   // Goes to VIP Goal
 		})
 		return
 	}
@@ -104,6 +131,9 @@ func UpdateOrderStatus(c *gin.Context) {
 }
 
 func CreateOrder(c *gin.Context) {
+	// 🚨 BULLETPROOF DATABASE FIX: This line instantly forces PostgreSQL to add the missing "paymentStatus" column!
+	config.DB.AutoMigrate(&models.Order{})
+
 	var body struct {
 		HotelID       string             `json:"hotelId"`
 		TableNumber   interface{}        `json:"tableNumber"`
@@ -111,6 +141,7 @@ func CreateOrder(c *gin.Context) {
 		PaymentMethod string             `json:"paymentMethod"`
 		PaymentStatus string             `json:"paymentStatus"`
 		TotalAmount   float64            `json:"totalAmount"`
+		VipRewardUsed bool               `json:"vipRewardUsed"`
 		Items         []models.OrderItem `json:"items"`
 	}
 
@@ -137,7 +168,6 @@ func CreateOrder(c *gin.Context) {
 		orderType = "DINE_IN"
 	}
 
-	// 🚨 FIX: Auto-generate IDs for Order Items to prevent database crash!
 	for i := range body.Items {
 		if body.Items[i].ID == "" {
 			body.Items[i].ID = generateStringID()
@@ -145,7 +175,7 @@ func CreateOrder(c *gin.Context) {
 	}
 
 	newOrder := models.Order{
-		ID:            generateStringID(), // 🚨 FIX: Generate the missing CUID for the main Order!
+		ID:            generateStringID(),
 		HotelID:       body.HotelID,
 		TableNumber:   parsedTableNumber,
 		CustomerID:    body.CustomerID,
@@ -153,17 +183,14 @@ func CreateOrder(c *gin.Context) {
 		Status:        "PREPARING",
 		OrderType:     orderType,
 		PaymentMethod: body.PaymentMethod,
+		PaymentStatus: body.PaymentStatus, // This is now safe to use!
+		VipRewardUsed: body.VipRewardUsed,
 		Items:         body.Items,
 	}
 
 	if result := config.DB.Create(&newOrder); result.Error != nil {
 		c.JSON(500, gin.H{"error": "Failed to create order", "details": result.Error.Error()})
 		return
-	}
-
-	// FORCE REVENUE TRACKING
-	if body.PaymentStatus != "" {
-		config.DB.Model(&newOrder).Update("paymentStatus", body.PaymentStatus)
 	}
 
 	invalidateRevenueCache(body.HotelID)

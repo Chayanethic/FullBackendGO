@@ -264,3 +264,22 @@ func GetGlobalAssets(c *gin.Context) {
 
 	c.JSON(200, response)
 }
+
+func SearchGlobalMenu(c *gin.Context) {
+	hotelId := c.Query("hotelId")
+	q := c.Query("q")
+
+	if hotelId == "" || q == "" {
+		c.JSON(200, []models.MenuItem{})
+		return
+	}
+
+	var items []models.MenuItem
+
+	// 🚨 SMART DB OPTIMIZATION: ILIKE for case-insensitive search. LIMIT 15 to save bandwidth!
+	config.DB.Where("\"hotelId\" = ? AND \"isAvailable\" = ? AND name ILIKE ?", hotelId, true, "%"+q+"%").
+		Limit(15).
+		Find(&items)
+
+	c.JSON(200, items)
+}

@@ -15,6 +15,9 @@ func SetupRoutes(r *gin.Engine) {
 	// Customer Menu Routes (Uses Redis Cache)
 	menu := r.Group("/api/menu")
 	{
+		// 🚨 NEW GLOBAL SEARCH ROUTE ADDED HERE!
+		menu.GET("/search", controllers.SearchGlobalMenu)
+
 		menu.GET("", controllers.GetMenu)
 		menu.PATCH("", controllers.UpdateBulkPrices)
 		menu.POST("", controllers.CreateMenuItem)

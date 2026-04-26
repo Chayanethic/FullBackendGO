@@ -9,11 +9,16 @@ type Order struct {
 	Status    string    `json:"status" gorm:"column:status;default:'PREPARING';index:idx_hotel_status;index:idx_hotel_status_date"`
 	CreatedAt time.Time `json:"createdAt" gorm:"column:createdAt;autoCreateTime;index:idx_created_desc,sort:desc;index:idx_hotel_status_date"`
 
-	TableNumber   *int        `json:"tableNumber" gorm:"column:tableNumber"` // 🚨 Database strictly wants an INT
-	CustomerID    *string     `json:"customerId" gorm:"column:customerId"`
-	TotalAmount   float64     `json:"totalAmount" gorm:"column:totalAmount"`
-	PaymentMethod string      `json:"paymentMethod" gorm:"column:paymentMethod"`
+	TableNumber   *int    `json:"tableNumber" gorm:"column:tableNumber"` // 🚨 Database strictly wants an INT
+	CustomerID    *string `json:"customerId" gorm:"column:customerId"`
+	TotalAmount   float64 `json:"totalAmount" gorm:"column:totalAmount"`
+	PaymentMethod string  `json:"paymentMethod" gorm:"column:paymentMethod"`
+
+	// 🚨 FIX: Added PaymentStatus so the database knows where to save it!
+	PaymentStatus string `json:"paymentStatus" gorm:"column:paymentStatus;default:'PENDING'"`
+
 	OrderType     string      `json:"orderType" gorm:"column:orderType;default:'DINE_IN'"`
+	VipRewardUsed bool        `json:"vipRewardUsed" gorm:"column:vipRewardUsed;default:false"`
 	Items         []OrderItem `json:"items" gorm:"foreignKey:OrderID;references:ID"`
 }
 
