@@ -2,18 +2,26 @@ package controllers
 
 import (
 	"context"
+	"crypto/rand"
 	"delivery-backend/config"
 	"delivery-backend/models"
+	"encoding/hex"
 	"strconv"
 
 	"github.com/gin-gonic/gin"
 )
 
+// 🚨 UNIQUE ID GENERATOR: Go must manually generate CUID-like strings for Postgres!
+func generateStringID() string {
+	bytes := make([]byte, 12)
+	rand.Read(bytes)
+	return "c" + hex.EncodeToString(bytes)
+}
+
 // 🚨 PRODUCTION HELPER: Instantly wipes the revenue cache when money moves!
 func invalidateRevenueCache(hotelId string) {
 	if config.RedisClient != nil {
 		ctx := context.Background()
-		// Finds all cached revenue pages/dates for this specific hotel and deletes them
 		keys, err := config.RedisClient.Keys(ctx, "revenue:"+hotelId+":*").Result()
 		if err == nil {
 			for _, key := range keys {
@@ -86,7 +94,6 @@ func UpdateOrderStatus(c *gin.Context) {
 		return
 	}
 
-	// 🚨 CLEAR CACHE: The status changed (e.g. to COMPLETED/PAID)
 	var order models.Order
 	config.DB.Select("\"hotelId\"").Where("id = ?", id).First(&order)
 	if order.HotelID != "" {
@@ -102,6 +109,7 @@ func CreateOrder(c *gin.Context) {
 		TableNumber   interface{}        `json:"tableNumber"`
 		CustomerID    *string            `json:"customerId"`
 		PaymentMethod string             `json:"paymentMethod"`
+		PaymentStatus string             `json:"paymentStatus"`
 		TotalAmount   float64            `json:"totalAmount"`
 		Items         []models.OrderItem `json:"items"`
 	}
@@ -129,7 +137,15 @@ func CreateOrder(c *gin.Context) {
 		orderType = "DINE_IN"
 	}
 
+	// 🚨 FIX: Auto-generate IDs for Order Items to prevent database crash!
+	for i := range body.Items {
+		if body.Items[i].ID == "" {
+			body.Items[i].ID = generateStringID()
+		}
+	}
+
 	newOrder := models.Order{
+		ID:            generateStringID(), // 🚨 FIX: Generate the missing CUID for the main Order!
 		HotelID:       body.HotelID,
 		TableNumber:   parsedTableNumber,
 		CustomerID:    body.CustomerID,
@@ -145,7 +161,11 @@ func CreateOrder(c *gin.Context) {
 		return
 	}
 
-	// 🚨 CLEAR CACHE: A new order just arrived!
+	// FORCE REVENUE TRACKING
+	if body.PaymentStatus != "" {
+		config.DB.Model(&newOrder).Update("paymentStatus", body.PaymentStatus)
+	}
+
 	invalidateRevenueCache(body.HotelID)
 
 	c.JSON(200, newOrder)
