@@ -2,10 +2,11 @@ package models
 
 // 🚨 STRICT MAPPING FOR MENU CATEGORIES
 type Category struct {
-	ID      string     `json:"id" gorm:"primaryKey"`
-	Name    string     `json:"name" gorm:"column:name"`
-	HotelID string     `json:"hotelId" gorm:"column:hotelId"`
-	Items   []MenuItem `json:"items" gorm:"foreignKey:CategoryID"`
+	ID      string `json:"id" gorm:"primaryKey"`
+	Name    string `json:"name" gorm:"column:name"`
+	HotelID string `json:"hotelId" gorm:"column:hotelId"`
+	// 🚨 FIX: Added OnDelete:CASCADE to automatically delete all items when category is deleted!
+	Items []MenuItem `json:"items" gorm:"foreignKey:CategoryID;constraint:OnDelete:CASCADE;"`
 }
 
 func (Category) TableName() string { return "Category" }
@@ -22,6 +23,9 @@ type MenuItem struct {
 	IsVeg         bool     `json:"isVeg" gorm:"column:isVeg"`
 	IsAvailable   bool     `json:"isAvailable" gorm:"column:isAvailable;default:true"`
 	IsHero        bool     `json:"isHero" gorm:"column:isHero"`
+
+	// 🚨 NEW FEATURE: If true, this item will be hidden from the Kitchen Display (e.g., Coke, Water)
+	SkipKitchen bool `json:"skipKitchen" gorm:"column:skipKitchen;default:false"`
 
 	PromotionLabel string  `json:"promotionLabel" gorm:"column:promotionLabel"`
 	PromotionText  string  `json:"promotionText" gorm:"column:promotionText"`   // 🚨 FIX: Combo Details

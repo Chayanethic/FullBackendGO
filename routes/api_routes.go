@@ -58,6 +58,11 @@ func SetupRoutes(r *gin.Engine) {
 	hotel := r.Group("/api/hotel")
 	{
 		hotel.GET("", controllers.GetHotel)
+		hotel.POST("/verify-kiosk", controllers.VerifyKioskPin)
+		// 🚨 THE MISSING ROUTE THAT FIXES THE 404:
+		hotel.PATCH("", controllers.UpdateHotel)
+		// 🚨 NEW ROUTE ADDED HERE:
+
 	}
 
 	// ==========================================
@@ -94,6 +99,9 @@ func SetupRoutes(r *gin.Engine) {
 		orders.GET("", controllers.GetOrders)
 		orders.POST("", controllers.CreateOrder)
 		orders.PATCH("/:id", controllers.UpdateOrderStatus)
+
+		// 🚨 ADD THIS EMERGENCY WIPE ROUTE HERE:
+		orders.GET("/cleanup", controllers.EmergencyCleanupKioskOrders)
 	}
 
 	r.GET("/api/revenue", controllers.GetRevenueDashboard)
@@ -125,4 +133,5 @@ func SetupRoutes(r *gin.Engine) {
 		floorPlan.GET("", controllers.GetFloorPlan)
 		floorPlan.PATCH("/edit-seats", controllers.EditSeats)
 	}
+
 }

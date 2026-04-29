@@ -3,12 +3,11 @@ package controllers
 import (
 	"delivery-backend/config"
 	"delivery-backend/models"
-	"encoding/json" // 🚨 ADDED: We need this to translate the taxes!
+	"encoding/json"
 
 	"github.com/gin-gonic/gin"
 )
 
-// GET: Fetch Hotel
 func GetHotel(c *gin.Context) {
 	hotelId := c.Query("hotelId")
 	if hotelId == "" {
@@ -24,15 +23,13 @@ func GetHotel(c *gin.Context) {
 		return
 	}
 
-	// 🚨 TRANSLATOR: Convert the CustomTaxes string back into an Array for Next.js!
 	var parsedTaxes []map[string]interface{}
 	if hotel.CustomTaxes != nil && *hotel.CustomTaxes != "" {
 		json.Unmarshal([]byte(*hotel.CustomTaxes), &parsedTaxes)
 	} else {
-		parsedTaxes = make([]map[string]interface{}, 0) // Give Next.js a safe empty array
+		parsedTaxes = make([]map[string]interface{}, 0)
 	}
 
-	// Send exactly what Next.js is expecting
 	c.JSON(200, gin.H{
 		"id":          hotel.ID,
 		"name":        hotel.Name,
@@ -40,42 +37,66 @@ func GetHotel(c *gin.Context) {
 		"upiId":       hotel.UpiID,
 		"gstNumber":   hotel.GstNumber,
 		"ownerEmail":  hotel.OwnerEmail,
-		"customTaxes": parsedTaxes, // Now this is a real Array! No more React crashes!
+		"customTaxes": parsedTaxes,
 	})
 }
 
-// PATCH: Update Hotel Settings (Taxes, UPI, etc.)
 func UpdateHotel(c *gin.Context) {
-	var body struct {
-		HotelID     string                   `json:"hotelId"`
-		Name        string                   `json:"name"`
-		Address     string                   `json:"address"`
-		UpiID       string                   `json:"upiId"`
-		GstNumber   string                   `json:"gstNumber"`
-		CustomTaxes []map[string]interface{} `json:"customTaxes"`
-	}
+	config.DB.AutoMigrate(&models.Hotel{})
+
+	var body map[string]interface{}
 
 	if err := c.BindJSON(&body); err != nil {
-		c.JSON(400, gin.H{"error": "Invalid JSON payload"})
+		c.JSON(400, gin.H{"error": "Invalid Data format"})
 		return
 	}
 
-	if body.CustomTaxes == nil {
-		body.CustomTaxes = make([]map[string]interface{}, 0)
+	hotelId, ok := body["hotelId"].(string)
+	if !ok || hotelId == "" {
+		c.JSON(400, gin.H{"error": "Missing hotelId"})
+		return
 	}
 
-	// 🚨 TRANSLATOR: Convert the Next.js Array back into a JSON String for PostgreSQL!
-	taxesBytes, _ := json.Marshal(body.CustomTaxes)
-	taxesString := string(taxesBytes)
+	delete(body, "hotelId")
 
-	// 🚨 FIX: Replaced snake_case with strict camelCase!
-	config.DB.Model(&models.Hotel{}).Where("id = ?", body.HotelID).Updates(map[string]interface{}{
-		"name":        body.Name,
-		"address":     body.Address,
-		"upiId":       body.UpiID,
-		"gstNumber":   body.GstNumber,
-		"customTaxes": taxesString, // Safely save as a JSON string
-	})
+	if customTaxes, exists := body["customTaxes"]; exists {
+		taxBytes, _ := json.Marshal(customTaxes)
+		body["customTaxes"] = string(taxBytes)
+	}
+
+	if err := config.DB.Table("Hotel").Where("id = ?", hotelId).Updates(body).Error; err != nil {
+		c.JSON(500, gin.H{"error": "Failed to update hotel settings", "details": err.Error()})
+		return
+	}
 
 	c.JSON(200, gin.H{"success": true})
+}
+
+func VerifyKioskPin(c *gin.Context) {
+	config.DB.AutoMigrate(&models.Hotel{})
+
+	var body struct {
+		HotelID string `json:"hotelId"`
+		Pin     string `json:"pin"`
+	}
+
+	if err := c.BindJSON(&body); err != nil {
+		c.JSON(400, gin.H{"error": "Invalid data format"})
+		return
+	}
+
+	var hotel struct {
+		KioskPin string `gorm:"column:kioskPin"`
+	}
+
+	if err := config.DB.Table("Hotel").Select("kioskPin").Where("id = ?", body.HotelID).First(&hotel).Error; err != nil {
+		c.JSON(404, gin.H{"error": "Hotel not found"})
+		return
+	}
+
+	if hotel.KioskPin == body.Pin {
+		c.JSON(200, gin.H{"success": true, "message": "Kiosk Unlocked"})
+	} else {
+		c.JSON(401, gin.H{"success": false, "error": "Incorrect PIN"})
+	}
 }
