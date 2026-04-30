@@ -133,5 +133,6 @@ func SetupRoutes(r *gin.Engine) {
 		floorPlan.GET("", controllers.GetFloorPlan)
 		floorPlan.PATCH("/edit-seats", controllers.EditSeats)
 	}
-
+	r.GET("/api/kiosk/settings", controllers.GetKioskSettings)
+	r.PATCH("/api/kiosk/settings", controllers.UpdateKioskSettings)
 }

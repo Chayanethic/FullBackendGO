@@ -6,6 +6,7 @@ import (
 	"delivery-backend/config"
 	"delivery-backend/models"
 	"encoding/hex"
+	"encoding/json"
 	"strconv"
 	"time"
 
@@ -37,8 +38,7 @@ func GetOrders(c *gin.Context) {
 		return
 	}
 
-	// 1. KIOSK RECENT TRANSACTIONS
-	// 1. KIOSK RECENT TRANSACTIONS
+	// 1. KIOSK RECENT TRANSACTIONS (Gets ALL items for receipts)
 	if c.Query("type") == "recent" {
 		page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
 		limit, _ := strconv.Atoi(c.DefaultQuery("limit", "10"))
@@ -47,39 +47,34 @@ func GetOrders(c *gin.Context) {
 		var orders []models.Order
 		var total int64
 
-		config.DB.Model(&models.Order{}).Where("\"hotelId\" = ?", hotelId).Count(&total)
+		config.DB.Model(&models.Order{}).Where("\"hotelId\" = ? AND \"orderType\" = 'KIOSK'", hotelId).Count(&total)
 
 		config.DB.Preload("Items.MenuItem").
-			Where("\"hotelId\" = ?", hotelId).
+			Where("\"hotelId\" = ? AND \"orderType\" = 'KIOSK'", hotelId).
 			Order("\"createdAt\" desc").
 			Limit(limit).
 			Offset(offset).
 			Find(&orders)
 
-		// 🚨 THE FIX: Bulletproof Timezone Math (IST)
-		// We use FixedZone so it NEVER crashes, even if your server is missing tzdata!
-		ist := time.FixedZone("IST", 5*3600+1800) // +05:30 (India Standard Time)
+		ist := time.FixedZone("IST", 5*3600+1800)
 		now := time.Now().In(ist)
 		startOfToday := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, ist)
 		endOfToday := time.Date(now.Year(), now.Month(), now.Day(), 23, 59, 59, 999999999, ist)
 
-		// Convert strictly back to UTC so PostgreSQL understands it perfectly
-		startUTC := startOfToday.UTC()
-		endUTC := endOfToday.UTC()
-
 		var todayKioskRev float64
 		config.DB.Model(&models.Order{}).
-			Where("\"hotelId\" = ? AND \"orderType\" = 'KIOSK' AND \"paymentStatus\" = 'COMPLETED' AND status != 'CANCELLED' AND \"createdAt\" BETWEEN ? AND ?", hotelId, startUTC, endUTC).
+			Where("\"hotelId\" = ? AND \"orderType\" = 'KIOSK' AND \"paymentStatus\" = 'COMPLETED' AND status != 'CANCELLED' AND \"createdAt\" BETWEEN ? AND ?", hotelId, startOfToday, endOfToday).
 			Select("COALESCE(SUM(\"totalAmount\"), 0)").Scan(&todayKioskRev)
 
 		c.JSON(200, gin.H{
 			"orders":            orders,
 			"hasMore":           int64(page*limit) < total,
-			"todayKioskRevenue": todayKioskRev, // 🚨 Now this will NEVER be 0!
+			"todayKioskRevenue": todayKioskRev,
 		})
 		return
 	}
-	// 2. CUSTOMER PAST ORDERS
+
+	// 2. CUSTOMER PAST ORDERS (Gets ALL items)
 	customerId := c.Query("customerId")
 	if customerId != "" {
 		page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
@@ -134,40 +129,58 @@ func GetOrders(c *gin.Context) {
 		return
 	}
 
-	// 🚨 3. THE FIX: KITCHEN & FLOOR PLAN AUTO-HEALING
+	// 3. KITCHEN & FLOOR PLAN AUTO-HEALING (🚨 STRICTLY FILTERS BYPASSED ITEMS!)
 	var rawOrders []models.Order
 	config.DB.Preload("Items.MenuItem").
 		Where("\"hotelId\" = ? AND status != 'COMPLETED' AND status != 'CANCELLED'", hotelId).
 		Order("\"createdAt\" desc").
 		Find(&rawOrders)
 
+	// 🚨 Fetch Smart Bypass Settings
+	var kioskSettings models.KioskSetting
+	config.DB.Where("\"hotelId\" = ?", hotelId).First(&kioskSettings)
+
+	// Create a fast lookup map for bypassed items
+	excludedMap := make(map[string]bool)
+	if kioskSettings.IsSmartBypassEnabled && kioskSettings.ExcludedItems != "" && kioskSettings.ExcludedItems != "[]" {
+		var excludedList []string
+		json.Unmarshal([]byte(kioskSettings.ExcludedItems), &excludedList)
+		for _, id := range excludedList {
+			excludedMap[id] = true
+		}
+	}
+
 	var validOrders []models.Order
 
-	// 🚨 Auto-Heal Loop: Scans for Ghost/Corrupted orders and silently hides them!
 	for _, o := range rawOrders {
 		isCorrupted := false
 
-		// Rule 1: A Dine-In order MUST have a table number
 		if o.OrderType == "DINE_IN" && o.TableNumber == nil {
 			isCorrupted = true
 		}
 
-		// Rule 2: Order MUST have items. If the menu item was deleted from DB, MenuItem.ID becomes empty.
+		// 🚨 FILTER LOGIC: Remove bypassed items before the kitchen sees them!
+		var kitchenItems []models.OrderItem
 		if len(o.Items) == 0 {
 			isCorrupted = true
 		} else {
 			for _, item := range o.Items {
-				if item.MenuItem.ID == "" { // Ghost Item Detected!
+				if item.MenuItem.ID == "" {
 					isCorrupted = true
 					break
+				}
+				// Only add the item to the Kitchen Payload if it is NOT in the bypass list
+				if !excludedMap[item.MenuItemID] {
+					kitchenItems = append(kitchenItems, item)
 				}
 			}
 		}
 
 		if isCorrupted {
-			// 🚨 Silently cancel the corrupted order (like your stuck Order #2e65) so it unfreezes the screen
 			config.DB.Model(&models.Order{}).Where("id = ?", o.ID).Update("status", "CANCELLED")
-		} else {
+		} else if len(kitchenItems) > 0 {
+			// Replace the order's items with the filtered kitchen items (e.g. Biryani only)
+			o.Items = kitchenItems
 			validOrders = append(validOrders, o)
 		}
 	}
@@ -209,9 +222,6 @@ func UpdateOrderStatus(c *gin.Context) {
 	c.JSON(200, gin.H{"success": true, "id": id, "updates": updates})
 }
 
-// Inside your controllers/orderController.go
-// Replace ONLY the CreateOrder function!
-
 func CreateOrder(c *gin.Context) {
 	config.DB.AutoMigrate(&models.Order{})
 
@@ -227,7 +237,7 @@ func CreateOrder(c *gin.Context) {
 		IsSplitPayment bool               `json:"isSplitPayment"`
 		CashAmount     float64            `json:"cashAmount"`
 		OnlineAmount   float64            `json:"onlineAmount"`
-		SkipKitchen    bool               `json:"skipKitchen"` // 🚨 NEW: Kiosk Terminal directly tells Go to skip!
+		SkipKitchen    bool               `json:"skipKitchen"`
 		Items          []models.OrderItem `json:"items"`
 	}
 
@@ -258,7 +268,6 @@ func CreateOrder(c *gin.Context) {
 	}
 
 	initialStatus := "PREPARING"
-	// 🚨 NEW LOGIC: Instantly mark as COMPLETED if this specific Kiosk terminal disabled Kitchen Display!
 	if finalOrderType == "KIOSK" && body.SkipKitchen {
 		initialStatus = "COMPLETED"
 	}
@@ -268,6 +277,9 @@ func CreateOrder(c *gin.Context) {
 			body.Items[i].ID = generateStringID()
 		}
 	}
+
+	ist := time.FixedZone("IST", 5*3600+1800)
+	currentISTTime := time.Now().In(ist)
 
 	newOrder := models.Order{
 		ID:             generateStringID(),
@@ -284,6 +296,7 @@ func CreateOrder(c *gin.Context) {
 		CashAmount:     body.CashAmount,
 		OnlineAmount:   body.OnlineAmount,
 		Items:          body.Items,
+		CreatedAt:      currentISTTime,
 	}
 
 	if result := config.DB.Create(&newOrder); result.Error != nil {
@@ -296,7 +309,6 @@ func CreateOrder(c *gin.Context) {
 	c.JSON(200, newOrder)
 }
 
-// 🚨 EMERGENCY CLEANUP: Keeps your system totally clean
 func EmergencyCleanupKioskOrders(c *gin.Context) {
 	hotelId := c.Query("hotelId")
 	if hotelId == "" {
@@ -304,7 +316,6 @@ func EmergencyCleanupKioskOrders(c *gin.Context) {
 		return
 	}
 
-	// 1. Delete ALL Kiosk Orders
 	var kioskOrderIDs []string
 	config.DB.Model(&models.Order{}).Where("\"hotelId\" = ? AND \"orderType\" = 'KIOSK'", hotelId).Pluck("id", &kioskOrderIDs)
 
@@ -313,7 +324,6 @@ func EmergencyCleanupKioskOrders(c *gin.Context) {
 		config.DB.Where("id IN ?", kioskOrderIDs).Delete(&models.Order{})
 	}
 
-	// 2. THE NUCLEAR OPTION: If you pass ?nukeAll=true, it deletes EVERY active order in the kitchen!
 	nukeAll := c.Query("nukeAll")
 	var nuked int = 0
 	if nukeAll == "true" {
