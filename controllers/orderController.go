@@ -127,20 +127,19 @@ func GetOrders(c *gin.Context) {
 			"streakSpent":  streakSpent,
 		})
 		return
+
 	}
 
-	// 3. KITCHEN & FLOOR PLAN AUTO-HEALING (🚨 STRICTLY FILTERS BYPASSED ITEMS!)
+	// 3. KITCHEN & FLOOR PLAN AUTO-HEALING
 	var rawOrders []models.Order
 	config.DB.Preload("Items.MenuItem").
 		Where("\"hotelId\" = ? AND status != 'COMPLETED' AND status != 'CANCELLED'", hotelId).
 		Order("\"createdAt\" desc").
 		Find(&rawOrders)
 
-	// 🚨 Fetch Smart Bypass Settings
 	var kioskSettings models.KioskSetting
 	config.DB.Where("\"hotelId\" = ?", hotelId).First(&kioskSettings)
 
-	// Create a fast lookup map for bypassed items
 	excludedMap := make(map[string]bool)
 	if kioskSettings.IsSmartBypassEnabled && kioskSettings.ExcludedItems != "" && kioskSettings.ExcludedItems != "[]" {
 		var excludedList []string
@@ -159,7 +158,6 @@ func GetOrders(c *gin.Context) {
 			isCorrupted = true
 		}
 
-		// 🚨 FILTER LOGIC: Remove bypassed items before the kitchen sees them!
 		var kitchenItems []models.OrderItem
 		if len(o.Items) == 0 {
 			isCorrupted = true
@@ -169,17 +167,19 @@ func GetOrders(c *gin.Context) {
 					isCorrupted = true
 					break
 				}
-				// Only add the item to the Kitchen Payload if it is NOT in the bypass list
-				if !excludedMap[item.MenuItemID] {
-					kitchenItems = append(kitchenItems, item)
+				
+				// The bypass map ONLY applies if the order came from the KIOSK!
+				if o.OrderType == "KIOSK" && excludedMap[item.MenuItemID] {
+					continue 
 				}
+				
+				kitchenItems = append(kitchenItems, item)
 			}
 		}
 
 		if isCorrupted {
 			config.DB.Model(&models.Order{}).Where("id = ?", o.ID).Update("status", "CANCELLED")
 		} else if len(kitchenItems) > 0 {
-			// Replace the order's items with the filtered kitchen items (e.g. Biryani only)
 			o.Items = kitchenItems
 			validOrders = append(validOrders, o)
 		}
@@ -194,6 +194,7 @@ func UpdateOrderStatus(c *gin.Context) {
 	var body struct {
 		Status        string `json:"status"`
 		PaymentStatus string `json:"paymentStatus"`
+		CancelReason  string `json:"cancelReason"` 
 	}
 	if err := c.BindJSON(&body); err != nil {
 		c.JSON(400, gin.H{"error": "Invalid JSON"})
@@ -206,6 +207,9 @@ func UpdateOrderStatus(c *gin.Context) {
 	}
 	if body.PaymentStatus != "" {
 		updates["paymentStatus"] = body.PaymentStatus
+	}
+	if body.CancelReason != "" {
+		updates["cancelReason"] = body.CancelReason
 	}
 
 	if err := config.DB.Model(&models.Order{}).Where("id = ?", id).Updates(updates).Error; err != nil {
@@ -268,8 +272,33 @@ func CreateOrder(c *gin.Context) {
 	}
 
 	initialStatus := "PREPARING"
+	
+	// 🚨 KIOSK BYPASS LOGIC (Uses Kiosk Settings)
 	if finalOrderType == "KIOSK" && body.SkipKitchen {
 		initialStatus = "COMPLETED"
+	}
+
+	// 🚨 SMART DINE-IN ROUTING LOGIC (Uses Hotel Settings, Unlinked from Kiosk)
+	if finalOrderType == "DINE_IN" {
+		var hotelInfo models.Hotel
+		config.DB.Select("dineInApprovalRule").Where("id = ?", body.HotelID).First(&hotelInfo)
+		
+		rule := hotelInfo.DineInApprovalRule
+		if rule == "" {
+			rule = "AUTO_ONLINE_ONLY" 
+		}
+
+		if rule == "AUTO_ALL" {
+			initialStatus = "PREPARING" 
+		} else if rule == "MANUAL_ALL" {
+			initialStatus = "UNCONFIRMED" 
+		} else {
+			if body.PaymentMethod != "CASH" {
+				initialStatus = "PREPARING" 
+			} else {
+				initialStatus = "UNCONFIRMED" 
+			}
+		}
 	}
 
 	for i := range body.Items {

@@ -31,19 +31,24 @@ func GetHotel(c *gin.Context) {
 	}
 
 	c.JSON(200, gin.H{
-		"id":          hotel.ID,
-		"name":        hotel.Name,
-		"address":     hotel.Address,
-		"upiId":       hotel.UpiID,
-		"gstNumber":   hotel.GstNumber,
-		"ownerEmail":  hotel.OwnerEmail,
-		"customTaxes": parsedTaxes,
+		"id":                 hotel.ID,
+		"name":               hotel.Name,
+		"address":            hotel.Address,
+		"upiId":              hotel.UpiID,
+		"gstNumber":          hotel.GstNumber,
+		"ownerEmail":         hotel.OwnerEmail,
+		"customTaxes":        parsedTaxes,
+		// 🚨 FIX: Ensure the new fields are sent to the frontend!
+		"kioskPin":           hotel.KioskPin,
+		"dineInApprovalRule": hotel.DineInApprovalRule,
 	})
 }
 
 func UpdateHotel(c *gin.Context) {
 	config.DB.AutoMigrate(&models.Hotel{})
 
+	// 🚨 OPTIMIZATION: Because this is a map, if the frontend only sends {"kioskPin": "9999"}, 
+	// GORM will ONLY update the kioskPin column in the database! Highly efficient.
 	var body map[string]interface{}
 
 	if err := c.BindJSON(&body); err != nil {

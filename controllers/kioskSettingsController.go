@@ -34,7 +34,6 @@ func GetKioskSettings(c *gin.Context) {
 func UpdateKioskSettings(c *gin.Context) {
 	config.DB.AutoMigrate(&models.KioskSetting{})
 
-	// 🚨 OPTIMIZATION: Uses a map so we only update the exact fields you click "Save" on!
 	var body map[string]interface{}
 	if err := c.BindJSON(&body); err != nil {
 		c.JSON(400, gin.H{"error": "Invalid data"})
@@ -47,7 +46,6 @@ func UpdateKioskSettings(c *gin.Context) {
 		return
 	}
 
-	// Ensure record exists before partial update
 	var existing models.KioskSetting
 	config.DB.FirstOrCreate(&existing, models.KioskSetting{HotelID: hotelId})
 

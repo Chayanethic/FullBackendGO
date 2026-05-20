@@ -14,9 +14,11 @@ type Hotel struct {
 	GstNumber  string `json:"gstNumber" gorm:"column:gstNumber"`
 
 	CustomTaxes *string `json:"customTaxes" gorm:"column:customTaxes"`
-
-	// 🚨 Only the Security PIN remains here!
-	KioskPin string `json:"kioskPin" gorm:"column:kioskPin;default:'1234'"`
+	KioskPin    string  `json:"kioskPin" gorm:"column:kioskPin;default:'1234'"`
+	
+	// 🚨 NEW: Floor Plan Advanced Routing Rule ("AUTO_ALL", "AUTO_ONLINE_ONLY", "MANUAL_ALL")
+	// Completely separated from the Kiosk!
+	DineInApprovalRule string `json:"dineInApprovalRule" gorm:"column:dineInApprovalRule;default:'AUTO_ONLINE_ONLY'"` 
 }
 
 func (Hotel) TableName() string { return "Hotel" }

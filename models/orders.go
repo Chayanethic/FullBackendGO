@@ -22,6 +22,9 @@ type Order struct {
 	OrderType     string `json:"orderType" gorm:"column:orderType;default:'DINE_IN'"`
 	VipRewardUsed bool   `json:"vipRewardUsed" gorm:"column:vipRewardUsed;default:false"`
 
+	// 🚨 NEW: Stores the rejection reason from the Floor Plan Manager
+	CancelReason  string `json:"cancelReason" gorm:"column:cancelReason"`
+
 	// 🚨 FIX: Added OnDelete CASCADE so corrupted orders vanish cleanly!
 	Items []OrderItem `json:"items" gorm:"foreignKey:OrderID;references:ID;constraint:OnDelete:CASCADE;"`
 }
