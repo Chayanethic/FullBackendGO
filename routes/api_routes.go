@@ -135,4 +135,19 @@ func SetupRoutes(r *gin.Engine) {
 	}
 	r.GET("/api/kiosk/settings", controllers.GetKioskSettings)
 	r.PATCH("/api/kiosk/settings", controllers.UpdateKioskSettings)
+
+	// ==========================================
+	// 🚀 GROWTH & UPSELL ENGINE
+	// ==========================================
+	
+	upsells := r.Group("/api/admin/upsells")
+	{
+		upsells.GET("", controllers.GetUpsells)
+		upsells.POST("", controllers.CreateUpsell)
+		upsells.PUT("/:id", controllers.UpdateUpsellStatus)
+		upsells.DELETE("/:id", controllers.DeleteUpsell)
+	}
+	
+	// Public Customer Route
+	r.GET("/api/upsells/active", controllers.GetActiveUpsellsForCustomer)
 }
