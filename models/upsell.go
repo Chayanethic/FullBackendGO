@@ -8,11 +8,12 @@ type UpsellCampaign struct {
 	HotelID             string    `json:"hotelId" gorm:"column:hotelId"`
 	Type                string    `json:"type" gorm:"column:type"` 
 	Title               string    `json:"title" gorm:"column:title"`
+	ImageURL            string    `json:"imageUrl" gorm:"column:imageUrl"` // 🚨 NEW THUMBNAIL IMAGE
 	TriggerItemID       *string   `json:"triggerItemId" gorm:"column:triggerItemId"`
 	OfferItemIDs        string    `json:"offerItemIds" gorm:"column:offerItemIds;type:jsonb"` 
 	ItemTags            string    `json:"itemTags" gorm:"column:itemTags;type:jsonb"`
 	CartThreshold       float64   `json:"cartThreshold" gorm:"column:cartThreshold"`
-	CartDiscountPercent float64   `json:"cartDiscountPercent" gorm:"column:cartDiscountPercent"` // 🚨 NEW
+	CartDiscountPercent float64   `json:"cartDiscountPercent" gorm:"column:cartDiscountPercent"` 
 	DiscountedPrice     float64   `json:"discountedPrice" gorm:"column:discountedPrice"`
 	BundleItems         string    `json:"bundleItems" gorm:"column:bundleItems;type:jsonb"` 
 	IsActive            bool      `json:"isActive" gorm:"column:isActive;default:true"`
