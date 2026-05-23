@@ -8,7 +8,8 @@ type UpsellCampaign struct {
 	HotelID             string    `json:"hotelId" gorm:"column:hotelId"`
 	Type                string    `json:"type" gorm:"column:type"` 
 	Title               string    `json:"title" gorm:"column:title"`
-	ImageURL            string    `json:"imageUrl" gorm:"column:imageUrl"` // 🚨 NEW THUMBNAIL IMAGE
+	ImageURL            string    `json:"imageUrl" gorm:"column:imageUrl"`
+	CollectionPosition  string    `json:"collectionPosition" gorm:"column:collectionPosition"` // 🚨 FIX: This was missing! (TOP, TEXT, BOTTOM)
 	TriggerItemID       *string   `json:"triggerItemId" gorm:"column:triggerItemId"`
 	OfferItemIDs        string    `json:"offerItemIds" gorm:"column:offerItemIds;type:jsonb"` 
 	ItemTags            string    `json:"itemTags" gorm:"column:itemTags;type:jsonb"`
