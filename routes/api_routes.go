@@ -29,6 +29,7 @@ func SetupRoutes(r *gin.Engine) {
 
 	// Category Management
 	r.POST("/api/categories", controllers.CreateCategory)
+	r.PUT("/api/categories/:id", controllers.UpdateCategory) // 🚨 FIX: Added missing PUT route for category update (name + imageUrl)
 	r.DELETE("/api/categories/:id", controllers.DeleteCategory)
 
 	// Individual Food Item Management

@@ -2,9 +2,10 @@ package models
 
 // 🚨 STRICT MAPPING FOR MENU CATEGORIES
 type Category struct {
-	ID      string `json:"id" gorm:"primaryKey"`
-	Name    string `json:"name" gorm:"column:name"`
-	HotelID string `json:"hotelId" gorm:"column:hotelId"`
+	ID       string `json:"id" gorm:"primaryKey"`
+	Name     string `json:"name" gorm:"column:name"`
+	ImageUrl string `json:"imageUrl" gorm:"column:imageUrl"` // 🚨 NEW: Category image URL for HorizontalCategory display
+	HotelID  string `json:"hotelId" gorm:"column:hotelId"`
 	// 🚨 FIX: Added OnDelete:CASCADE to automatically delete all items when category is deleted!
 	Items []MenuItem `json:"items" gorm:"foreignKey:CategoryID;constraint:OnDelete:CASCADE;"`
 }

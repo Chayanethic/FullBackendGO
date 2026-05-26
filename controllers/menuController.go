@@ -122,6 +122,40 @@ func CreateCategory(c *gin.Context) {
 	c.JSON(201, newCategory)
 }
 
+// 🚨 NEW: Update Category (name + imageUrl)
+func UpdateCategory(c *gin.Context) {
+	id := c.Param("id")
+
+	var body struct {
+		Name     string `json:"name"`
+		ImageUrl string `json:"imageUrl"`
+	}
+	if err := c.BindJSON(&body); err != nil {
+		c.JSON(400, gin.H{"error": "Invalid Data"})
+		return
+	}
+
+	// 🚨 FIX: Use Select with explicit columns so empty strings are also saved (GORM Updates skips zero values)
+	if err := config.DB.Model(&models.Category{}).Where("id = ?", id).
+		Select("name", "imageUrl").
+		Updates(map[string]interface{}{
+			"name":     body.Name,
+			"imageUrl": body.ImageUrl,
+		}).Error; err != nil {
+		c.JSON(500, gin.H{"error": err.Error()})
+		return
+	}
+
+	// Fetch full category (includes hotelId) to bust Redis cache and return
+	var category models.Category
+	config.DB.Where("id = ?", id).First(&category)
+	if category.HotelID != "" && config.RedisClient != nil {
+		config.RedisClient.Del(config.Ctx, "menu:"+category.HotelID)
+	}
+
+	c.JSON(200, gin.H{"success": true, "category": category})
+}
+
 func CreateMenuItem(c *gin.Context) {
 	var newItem models.MenuItem
 	if err := c.BindJSON(&newItem); err != nil {
