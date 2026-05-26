@@ -7,7 +7,7 @@ import (
 )
 
 // ==========================================
-// 🧑‍💻 ADMIN UPSELL ROUTES
+// 🚨 ADMIN UPSELL ROUTES
 // ==========================================
 
 func GetUpsells(c *gin.Context) {
@@ -32,7 +32,6 @@ func CreateUpsell(c *gin.Context) {
 		return
 	}
 
-	// 🚨 Re-using your exact 25-character safe ID function!
 	input.ID = generateSafeID()
 
 	if err := config.DB.Create(&input).Error; err != nil {
@@ -70,7 +69,7 @@ func DeleteUpsell(c *gin.Context) {
 }
 
 // ==========================================
-// 🍔 CUSTOMER ROUTE (Blazing Fast Reads)
+// 🚨 CUSTOMER ROUTE (Blazing Fast Reads)
 // ==========================================
 
 func GetActiveUpsellsForCustomer(c *gin.Context) {
@@ -81,7 +80,6 @@ func GetActiveUpsellsForCustomer(c *gin.Context) {
 	}
 
 	var activeCampaigns []models.UpsellCampaign
-	// Uses the exact composite index we made
 	if err := config.DB.Where("\"hotelId\" = ? AND \"isActive\" = ?", hotelId, true).Find(&activeCampaigns).Error; err != nil {
 		c.JSON(500, gin.H{"error": "Failed to fetch active campaigns"})
 		return
