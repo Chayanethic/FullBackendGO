@@ -91,6 +91,9 @@ func SetupRoutes(r *gin.Engine) {
 		inventory.POST("/usage", controllers.RecordBulkUsage)
 	}
 
+	// YOUPI PG server-to-server payment confirmation webhook
+	r.POST("/api/payments/youpi/webhook", controllers.YoupiWebhook)
+
 	// ==========================================
 	// 🛒 ORDERS & REVENUE
 	// ==========================================
