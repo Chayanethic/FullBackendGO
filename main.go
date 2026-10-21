@@ -26,7 +26,7 @@ func main() {
 		// 🚨 Added Port 3005 for HQ Admin!
 		AllowOrigins:     []string{"http://localhost:3000", "http://localhost:3001", "http://localhost:3005", "https://rstaurent-frontend.vercel.app", "https://super-admin-frontend-five.vercel.app"},
 		AllowMethods:     []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
-		AllowHeaders:     []string{"Origin", "Content-Type", "Authorization", "Accept", "X-Super-Admin-Email", "X-HQ-Secret-Key"},
+		AllowHeaders:     []string{"Origin", "Content-Type", "Authorization", "Accept", "X-Super-Admin-Email", "X-HQ-Secret-Key", "X-Gateway-Signature", "X-Gateway-Event", "X-Gateway-Delivery-Id", "X-Gateway-Timestamp"},
 		ExposeHeaders:    []string{"Content-Length"},
 		AllowCredentials: true,
 	}))
