@@ -301,6 +301,11 @@ func CreateOrder(c *gin.Context) {
 		}
 	}
 
+	// Online orders must not enter the kitchen before server-side payment confirmation.
+	if body.PaymentMethod != "CASH" && body.PaymentStatus != "COMPLETED" {
+		initialStatus = "UNCONFIRMED"
+	}
+
 	for i := range body.Items {
 		if body.Items[i].ID == "" {
 			body.Items[i].ID = generateStringID()
